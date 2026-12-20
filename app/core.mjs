@@ -157,11 +157,20 @@ export async function runCmd(cmd, args, timeoutMs = 180000) {
     const child = spawn(cmd, args, { windowsHide: true, shell: false });
     let stdout = '';
     let stderr = '';
-    const timer = setTimeout(() => { try { child.kill(); } catch {} }, timeoutMs);
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; try { child.kill(); } catch {} }, timeoutMs);
     child.stdout.on('data', (d) => { stdout += d.toString(); });
     child.stderr.on('data', (d) => { stderr += d.toString(); });
     child.on('error', (err) => { clearTimeout(timer); resolve({ code: 1, stdout, stderr: err.message }); });
-    child.on('close', (code) => { clearTimeout(timer); resolve({ code: code ?? 1, stdout, stderr }); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (timedOut) {
+        const msg = `\n[Timed out after ${Math.round(timeoutMs / 1000)}s]`;
+        resolve({ code: 124, stdout, stderr: stderr + msg });
+        return;
+      }
+      resolve({ code: code ?? 1, stdout, stderr });
+    });
   });
 }
 
@@ -473,6 +482,76 @@ export async function syncGitHubLists(state, { dryRun = false, dropCustomFor = n
   return { ok: true, scopeRequired: false, moved, lists: refreshed, logs };
 }
 
+async function clonePluginShallow(repo, tmpDir) {
+  const meta = await ghRest('GET', `/repos/${repo}`);
+  const sizeKb = Number(meta.data?.size || 0);
+  const repoUrl = `https://github.com/${repo}.git`;
+  const tmpRoot = path.resolve(tmpDir);
+  const isHuge = sizeKb > 100000;
+
+  if (isHuge) {
+    const cl = await runCmd('git', ['clone', '--depth', '1', '--filter=blob:none', '--no-checkout', '--single-branch', repoUrl, tmpDir], 120000);
+    if (cl.code !== 0) return { ok: false, log: `[sparse-shallow clone failed] ${(cl.stdout + cl.stderr).trim().slice(-600)}` };
+    const ls = await runCmd('git', ['-C', tmpDir, 'ls-tree', '-d', '--name-only', 'HEAD'], 30000);
+    const topDirs = new Set((ls.stdout || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
+    await runCmd('git', ['-C', tmpDir, 'sparse-checkout', 'init', '--cone'], 30000);
+    const manifestDirs = ['.claude-plugin', '.antigravity-plugin'].filter((d) => topDirs.has(d));
+    if (manifestDirs.length) {
+      await runCmd('git', ['-C', tmpDir, 'sparse-checkout', 'set', ...manifestDirs], 30000);
+      await runCmd('git', ['-C', tmpDir, 'checkout'], 60000);
+    }
+    const marketplaceSources = [];
+    const mpPath = path.join(tmpDir, '.claude-plugin', 'marketplace.json');
+    if (fs.existsSync(mpPath)) {
+      try {
+        const mp = JSON.parse(fs.readFileSync(mpPath, 'utf8'));
+        for (const p of (Array.isArray(mp.plugins) ? mp.plugins : [])) {
+          const src = String(p?.source || '').trim().replace(/^\.\//, '');
+          if (src && src !== '.' && !src.includes('..')) marketplaceSources.push(src);
+        }
+      } catch {}
+    }
+    const commonDirs = ['.claude-plugin', '.antigravity-plugin', 'plugins', 'skills', 'hooks', 'agents', 'commands', 'rules', 'scripts']
+      .filter((d) => topDirs.has(d));
+    const wantDirs = marketplaceSources.length > 0
+      ? [...new Set([...manifestDirs, ...marketplaceSources])]
+      : [...new Set([...manifestDirs, ...commonDirs])];
+    if (wantDirs.length) {
+      const sc = await runCmd('git', ['-C', tmpDir, 'sparse-checkout', 'set', ...wantDirs], 60000);
+      if (sc.code !== 0) return { ok: false, log: `[sparse-checkout failed] ${(sc.stdout + sc.stderr).trim().slice(-600)}` };
+    }
+    const co = await runCmd('git', ['-C', tmpDir, 'checkout'], 120000);
+    if (co.code !== 0) return { ok: false, log: `[sparse checkout failed] ${(co.stdout + co.stderr).trim().slice(-600)}` };
+  } else {
+    const cl = await runCmd('git', ['clone', '--depth', '1', '--single-branch', repoUrl, tmpDir], 180000);
+    if (cl.code !== 0) return { ok: false, log: `[shallow clone failed] ${(cl.stdout + cl.stderr).trim().slice(-600)}` };
+  }
+
+  let installTarget = tmpDir;
+  const mpPath = path.join(tmpDir, '.claude-plugin', 'marketplace.json');
+  if (fs.existsSync(mpPath)) {
+    try {
+      const mp = JSON.parse(fs.readFileSync(mpPath, 'utf8'));
+      const plugs = Array.isArray(mp.plugins) ? mp.plugins : [];
+      if (plugs.length === 1 && plugs[0]?.source) {
+        const rawSrc = String(plugs[0].source).trim();
+        if (rawSrc && rawSrc !== '.' && rawSrc !== './') {
+          const sub = path.resolve(tmpDir, rawSrc);
+          if (
+            sub.startsWith(tmpRoot + path.sep) &&
+            fs.existsSync(sub) &&
+            fs.statSync(sub).isDirectory() &&
+            (fs.existsSync(path.join(sub, 'plugin.json')) || fs.existsSync(path.join(sub, '.claude-plugin')))
+          ) {
+            installTarget = sub;
+          }
+        }
+      }
+    } catch {}
+  }
+  return { ok: true, installTarget, mode: isHuge ? 'sparse-shallow' : 'shallow' };
+}
+
 export async function installRepo(repo, entry) {
   if (!REPO_RE.test(repo)) return { ok: false, log: `Invalid repo: ${repo}` };
   const method = entry.installMethod || 'agy-plugin';
@@ -486,13 +565,20 @@ export async function installRepo(repo, entry) {
         return { ok: true, log: `Updated via git pull: ${(pull.stdout + pull.stderr).trim().slice(-400)}` };
       }
     }
-    let r = await runCmd('agy', ['plugin', 'install', `https://github.com/${repo}`], 300000);
-    const out = (r.stdout + r.stderr).trim();
-    if (r.code !== 0 && /Access is denied|already installed|already exists/i.test(out) && plugName) {
-      await runCmd('agy', ['plugin', 'uninstall', plugName], 60000);
-      r = await runCmd('agy', ['plugin', 'install', `https://github.com/${repo}`], 300000);
+    const tmpDir = path.join(os.tmpdir(), `agystars-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+    try {
+      const cl = await clonePluginShallow(repo, tmpDir);
+      if (!cl.ok) return { ok: false, log: cl.log };
+      let r = await runCmd('agy', ['plugin', 'install', cl.installTarget], 180000);
+      const out = (r.stdout + r.stderr).trim();
+      if (r.code !== 0 && /Access is denied|already installed|already exists/i.test(out) && plugName) {
+        await runCmd('agy', ['plugin', 'uninstall', plugName], 60000);
+        r = await runCmd('agy', ['plugin', 'install', cl.installTarget], 180000);
+      }
+      return { ok: r.code === 0, log: `[${cl.mode}] ${(r.stdout + r.stderr).trim().slice(-750)}` };
+    } finally {
+      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
     }
-    return { ok: r.code === 0, log: (r.stdout + r.stderr).trim().slice(-800) };
   }
   if (method === 'agy-fast') {
     const updater = path.join(PLUGINS_DIR, 'agy-fast', 'scripts', 'install.mjs');
