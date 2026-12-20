@@ -12,6 +12,17 @@ $dest = Join-Path $configDir 'agy-stars.ps1'
 Copy-Item -Path $src -Destination $dest -Force
 Write-Host "Installed: $dest" -ForegroundColor Green
 
+$appRoot = Join-Path $configDir 'agy-stars'
+$appSrc = Join-Path $PSScriptRoot 'app'
+$batSrc = Join-Path $PSScriptRoot 'AgyStars.bat'
+if (Test-Path $appSrc) {
+  New-Item -ItemType Directory -Path (Join-Path $appRoot 'app') -Force | Out-Null
+  Copy-Item -Path (Join-Path $appSrc '*') -Destination (Join-Path $appRoot 'app') -Recurse -Force
+  if (Test-Path $batSrc) { Copy-Item -Path $batSrc -Destination (Join-Path $appRoot 'AgyStars.bat') -Force }
+  Copy-Item -Path $src -Destination (Join-Path $appRoot 'agy-stars.ps1') -Force
+  Write-Host "Installed desktop app: $(Join-Path $appRoot 'AgyStars.bat')" -ForegroundColor Green
+}
+
 $snippet = @"
 
 # Opt-In GitHub Star Organizer
@@ -42,7 +53,7 @@ foreach ($prof in $profiles) {
 
 Write-Host ""
 Write-Host "Next steps:" -ForegroundColor Cyan
-Write-Host "  1. Open a new terminal (or run: . `"$dest`")"
+Write-Host "  1. Double-click $(Join-Path $appRoot 'AgyStars.bat') (or run: agy-stars ui)"
 Write-Host "  2. Allow Star List sorting once: gh auth refresh -s user"
-Write-Host "  3. Scan, organize, pick & install: agy-stars inbox"
+Write-Host "  3. CLI alternative: agy-stars inbox"
 Write-Host "  4. (Optional) Bind a dedicated chat: agy conversations list; agy-stars set-chat <id>"

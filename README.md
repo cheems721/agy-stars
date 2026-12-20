@@ -30,32 +30,32 @@ flowchart LR
 
 ---
 
+## Quick Start — Double-Click App (No Command Line Needed)
+
+1. Clone and run `.\install.ps1` once (copies the app to `%USERPROFILE%\.gemini\config\agy-stars\`):
+   ```powershell
+   git clone https://github.com/cheems721/agy-stars.git
+   cd agy-stars
+   .\install.ps1
+   ```
+2. **Double-click `AgyStars.bat`** (inside `%USERPROFILE%\.gemini\config\agy-stars\AgyStars.bat` or this repo folder) — or run `agy-stars ui` anytime.
+3. Your browser opens the local **AgyStars** dashboard (`http://127.0.0.1:47291`, zero external dependencies, light/dark adaptive) with 4 tabs:
+   - **Stars & Skills:** Scan GitHub stars, filter by status (`Skills Inbox`, `Approved & Installed`, `Skipped`, `Reference`, `All Stars`) or GitHub List, search, tick checkboxes, bulk install/approve/skip/move, **+ Add Repo** (star + assign list + install immediately), and per-row **Install / Update**.
+   - **GitHub Lists:** View counts for all managed and custom GitHub Star Lists, click **+ New GitHub List**, or click **Sync All Lists to GitHub**.
+   - **Antigravity Plugins:** 1-click **Reset to Core**, enable/disable entire bundles, or toggle individual plugins.
+   - **Settings & Schedule:** Load & bind your dedicated Antigravity chat, set your guide repo path, toggle the daily background sync schedule, and **Quit App**.
+
+*(CLI mode is still included below for power users and scheduled tasks.)*
+
 ## Requirements
 
-- **Windows** with **PowerShell 5.1** or **PowerShell 7 (`pwsh`)**
+- **Windows** with **Node.js 20+** (for the `AgyStars.bat` desktop web app) and **PowerShell 5.1** or **PowerShell 7 (`pwsh`)**
 - **[GitHub CLI (`gh`)](https://cli.github.com/)** signed in (`gh auth login`), or `$env:GITHUB_TOKEN`
 - **Google Antigravity CLI (`agy`)**
 - **One-time Star Lists permission** (for creating/sorting lists on github.com):
   ```powershell
   gh auth refresh -s user
   ```
-
----
-
-## Quick Start
-
-```powershell
-git clone https://github.com/cheems721/agy-stars.git
-cd agy-stars
-.\install.ps1
-```
-
-Then open a **new terminal** (or reload in the current window):
-
-```powershell
-. "$env:USERPROFILE\.gemini\config\agy-stars.ps1"
-agy-stars inbox
-```
 
 ---
 
@@ -76,6 +76,7 @@ Any other custom Star Lists you create on github.com are left untouched.
 
 | Command | What It Does |
 | :--- | :--- |
+| `agy-stars ui` / `app` | Opens the interactive local **AgyStars** web dashboard (same as double-clicking `AgyStars.bat`) |
 | `agy-stars inbox` | Scans all stars, syncs GitHub Star Lists, opens checkbox picker if skills are pending, and installs picks immediately |
 | `agy-stars scan` | Scans all GitHub stars via GraphQL, checks local Antigravity installs, and syncs Star Lists |
 | `agy-stars pick` | Opens the checkbox picker for pending skills/plugins and installs selected ones right away |
@@ -158,6 +159,8 @@ agy --conversation <id> --model gemini-helium-medium --mode accept-edits -p "Use
 
 ## Files
 
-- `agy-stars.ps1` — Main PowerShell script (installed to `%USERPROFILE%\.gemini\config\agy-stars.ps1`).
-- `install.ps1` — Copies `agy-stars.ps1` and idempotently wires PowerShell 5.1 & 7 profiles.
+- `AgyStars.bat` — Double-click launcher that opens the local interactive dashboard in your browser.
+- `app/` — Zero-dependency Node.js loopback server (`core.mjs`, `server.mjs`) and dashboard UI (`index.html`, `styles.css`, `client.js`).
+- `agy-stars.ps1` — PowerShell CLI companion (installed to `%USERPROFILE%\.gemini\config\agy-stars.ps1`).
+- `install.ps1` — Installs the app + CLI and idempotently wires PowerShell 5.1 & 7 profiles.
 - Local state file (created automatically at runtime, gitignored): `%USERPROFILE%\.gemini\config\star-sync-state.json`.

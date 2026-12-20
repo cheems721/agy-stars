@@ -721,7 +721,7 @@ function Show-AgyStarsCounts {
 function agy-stars {
   param(
     [Parameter(Position = 0)]
-    [ValidateSet('scan','pick','inbox','lists','reopen','approve','skip','sync','status','set-chat','set-guide','schedule','unschedule','help')]
+    [ValidateSet('ui','app','scan','pick','inbox','lists','reopen','approve','skip','sync','status','set-chat','set-guide','schedule','unschedule','help')]
     [string]$Action = 'status',
     [Parameter(Position = 1)]
     [string]$Target,
@@ -741,6 +741,7 @@ function agy-stars {
   switch ($Action) {
     'help' {
       Write-Host "agy-stars commands:" -ForegroundColor Cyan
+      Write-Host "  ui | app                 Launch the interactive web dashboard in your browser"
       Write-Host "  inbox [-CliPicker] [-Yes] Scan stars, group GitHub lists, pick & install right away"
       Write-Host "  scan [-DryRun]           Fetch cheems721 stars, check Antigravity, group GitHub lists"
       Write-Host "  pick [-CliPicker] [-Yes] [-IncludeSkipped] Pick pending skills, install immediately, update lists"
@@ -753,6 +754,15 @@ function agy-stars {
       Write-Host "  set-chat <id>            Bind dedicated Antigravity plugins conversation ID"
       Write-Host "  set-guide <path>         Set local orchestration guide repo path"
       Write-Host "  schedule [-DailyAt HH:mm] / unschedule"
+    }
+    'ui' {
+      $srv = Join-Path $script:AgyStarsConfigDir 'agy-stars\app\server.mjs'
+      if (-not (Test-Path $srv)) { Write-Error "AgyStars app not found at $srv. Re-run install.ps1."; return }
+      Start-Process -FilePath 'node' -ArgumentList @("`"$srv`"", '--open') -WindowStyle Hidden
+      Write-Host "Launched AgyStars dashboard." -ForegroundColor Green
+    }
+    'app' {
+      agy-stars ui
     }
     'status' {
       Write-Host "User      : $($state.githubUser)"
