@@ -96,7 +96,7 @@ export function findKeyCI(obj, name) {
 
 export function readState() {
   if (!fs.existsSync(STATE_PATH)) {
-    return { version: 1, githubUser: 'cheems721', chatId: '', guidePath: DEFAULT_GUIDE, lastScanUtc: null, lastSyncUtc: null, repos: {} };
+    return { version: 2, githubUser: 'cheems721', chatId: '', guidePath: DEFAULT_GUIDE, lastScanUtc: null, lastSyncUtc: null, customBundles: {}, repos: {} };
   }
   const raw = JSON.parse(fs.readFileSync(STATE_PATH, 'utf8'));
   const repos = {};
@@ -119,15 +119,26 @@ export function readState() {
       isSkillOrPlugin: Boolean(v.isSkillOrPlugin || (v.detectedKinds && v.detectedKinds.length > 0) || v.installMethod !== 'reference'),
       customList: String(v.customList || ''),
       starredOnGitHub: v.starredOnGitHub !== undefined ? Boolean(v.starredOnGitHub) : Boolean(v.nodeId || !v.seeded),
+      starredAt: normalizeIsoUtc(v.starredAt),
+      stargazerCount: Number(v.stargazerCount || 0),
+      language: String(v.language || ''),
+      githubLists: Array.isArray(v.githubLists) ? v.githubLists.map(String) : [],
     };
   }
+  const customBundles = {};
+  if (raw.customBundles && typeof raw.customBundles === 'object' && !Array.isArray(raw.customBundles)) {
+    for (const [bName, arr] of Object.entries(raw.customBundles)) {
+      if (bName && Array.isArray(arr)) customBundles[bName] = arr.map(String).filter(Boolean);
+    }
+  }
   return {
-    version: raw.version || 1,
+    version: raw.version || 2,
     githubUser: raw.githubUser || 'cheems721',
     chatId: raw.chatId || '',
     guidePath: raw.guidePath || DEFAULT_GUIDE,
     lastScanUtc: raw.lastScanUtc ?? null,
     lastSyncUtc: raw.lastSyncUtc ?? null,
+    customBundles,
     repos,
   };
 }
@@ -285,7 +296,7 @@ export function resolveInstalledStatus(repo, entry, idx) {
 export async function scanStars(state) {
   const logs = [];
   const idx = await getInstalledIndex();
-  const q = 'query($after: String) { viewer { starredRepositories(first: 50, after: $after) { totalCount pageInfo { hasNextPage endCursor } nodes { id nameWithOwner description pushedAt url object(expression: "HEAD:") { ... on Tree { entries { name } } } } } } }';
+  const q = 'query($after: String) { viewer { starredRepositories(first: 50, after: $after, orderBy: { field: STARRED_AT, direction: DESC }) { totalCount pageInfo { hasNextPage endCursor } edges { starredAt node { id nameWithOwner description pushedAt url stargazerCount primaryLanguage { name } object(expression: "HEAD:") { ... on Tree { entries { name } } } } } } } }';
   let cursor = null;
   let scanned = 0;
   let added = 0;
@@ -295,7 +306,9 @@ export async function scanStars(state) {
     const sr = await ghGraphQL(q, cursor ? { after: cursor } : {});
     if (!sr.ok) return { ok: false, scopeRequired: sr.scopeRequired, error: sr.error, logs };
     const conn = sr.data.viewer.starredRepositories;
-    for (const item of conn.nodes || []) {
+    for (const edge of conn.edges || []) {
+      const item = edge?.node;
+      if (!item) continue;
       const full = String(item.nameWithOwner || '');
       if (!REPO_RE.test(full)) continue;
       scanned++;
@@ -303,10 +316,17 @@ export async function scanStars(state) {
       const entryNames = (item.object?.entries || []).map((e) => String(e.name));
       const markers = MARKERS.filter((m) => entryNames.includes(m));
       const inferred = inferMethod(markers);
+      const starredAt = normalizeIsoUtc(edge.starredAt);
+      const pushedAt = normalizeIsoUtc(item.pushedAt);
+      const stargazerCount = Number(item.stargazerCount || 0);
+      const language = String(item.primaryLanguage?.name || '');
       const existing = findKeyCI(state.repos, full);
       if (existing) {
         const e = state.repos[existing];
-        e.pushedAt = item.pushedAt || e.pushedAt;
+        e.pushedAt = pushedAt || e.pushedAt;
+        if (starredAt) e.starredAt = starredAt;
+        e.stargazerCount = stargazerCount;
+        e.language = language;
         if (item.description) e.description = String(item.description);
         if (item.url) e.htmlUrl = String(item.url);
         if (item.id) e.nodeId = String(item.id);
@@ -320,9 +340,10 @@ export async function scanStars(state) {
         const isSkill = markers.length > 0 || inferred !== 'reference' || Boolean(inAgy);
         state.repos[full] = {
           decision: 'pending', autoSync: false, installMethod: inferred, pluginId: null, skillName: null,
-          bundle: 'standalone', detectedKinds: markers, pushedAt: item.pushedAt || null, lastSyncedPushedAt: null,
+          bundle: 'standalone', detectedKinds: markers, pushedAt, lastSyncedPushedAt: null,
           seeded: false, description: String(item.description || ''), htmlUrl: String(item.url || `https://github.com/${full}`),
-          nodeId: item.id || null, installedInAgy: inAgy, isSkillOrPlugin: isSkill, customList: '', starredOnGitHub: true,
+          nodeId: item.id || null, installedInAgy: inAgy, isSkillOrPlugin: isSkill, customList: '',
+          starredOnGitHub: true, starredAt, stargazerCount, language, githubLists: [],
         };
         added++;
       }
@@ -337,16 +358,219 @@ export async function scanStars(state) {
       if (e.installedInAgy || e.decision === 'approved') {
         e.starredOnGitHub = false;
         e.nodeId = null;
+        e.githubLists = [];
       } else {
         delete state.repos[rk];
         removed++;
       }
     }
   }
+  const ghLists = await fetchGitHubLists();
+  if (ghLists.ok) {
+    const membership = new Map();
+    for (const l of ghLists.lists) {
+      for (const rn of l.items) {
+        const low = rn.toLowerCase();
+        if (!membership.has(low)) membership.set(low, []);
+        membership.get(low).push(l.name);
+      }
+    }
+    for (const [rk, e] of Object.entries(state.repos)) {
+      e.githubLists = membership.get(rk.toLowerCase()) || [];
+    }
+  }
   state.lastScanUtc = new Date().toISOString();
   saveState(state);
-  logs.push(`Scanned ${scanned} starred repo(s); ${added} added to inbox; ${removed} unstarred repo(s) removed.`);
-  return { ok: true, scanned, added, removed, logs };
+  logs.push(`Scanned ${scanned} starred repo(s) (read-only); ${added} new; ${removed} unstarred removed.`);
+  return { ok: true, scanned, added, removed, githubLists: ghLists, logs };
+}
+
+export async function fetchRepoPreview(repo) {
+  if (!REPO_RE.test(String(repo || ''))) return { ok: false, error: 'Invalid repo name.' };
+  const candidates = ['SKILL.md', 'README.md', 'readme.md'];
+  for (const file of candidates) {
+    try {
+      const res = await fetch(`https://raw.githubusercontent.com/${repo}/HEAD/${file}`, { signal: AbortSignal.timeout(12000) });
+      if (res.ok) {
+        const text = await res.text();
+        return { ok: true, repo, file, content: text.slice(0, 40000) };
+      }
+    } catch {}
+  }
+  const rr = await ghRest('GET', `/repos/${repo}/readme`);
+  if (rr.ok && rr.data?.content) {
+    try {
+      const text = Buffer.from(String(rr.data.content), 'base64').toString('utf8');
+      return { ok: true, repo, file: String(rr.data.name || 'README.md'), content: text.slice(0, 40000) };
+    } catch {}
+  }
+  return { ok: false, error: 'No SKILL.md or README.md found for this repo.' };
+}
+
+export async function uninstallRepo(repo, entry) {
+  if (!REPO_RE.test(String(repo || ''))) return { ok: false, log: `Invalid repo: ${repo}` };
+  const idx = await getInstalledIndex();
+  const status = resolveInstalledStatus(repo, entry, idx);
+  if (!status) return { ok: false, log: `${repo} is not currently installed in Antigravity.` };
+  if (status.startsWith('plugin:')) {
+    const plugId = status.slice(7);
+    const r = await runCmd('agy', ['plugin', 'uninstall', plugId], 60000);
+    return { ok: r.code === 0, removed: status, log: (r.stdout + r.stderr).trim().slice(-600) || `Uninstalled plugin ${plugId}.` };
+  }
+  if (status.startsWith('skill:')) {
+    const skillName = status.slice(6);
+    const skillsRoot = path.resolve(SKILLS_DIR);
+    const target = path.resolve(skillsRoot, skillName);
+    if (!target.startsWith(skillsRoot + path.sep)) {
+      return { ok: false, log: `Refused unsafe skill path: ${skillName}` };
+    }
+    if (!fs.existsSync(target)) return { ok: false, log: `Skill folder not found: ${skillName}` };
+    fs.rmSync(target, { recursive: true, force: true });
+    return { ok: true, removed: status, log: `Removed skill folder: ${skillName}` };
+  }
+  return { ok: false, log: `Unsupported installed type: ${status}` };
+}
+
+export function planAutoGroup(state, ghLists, { mode = 'unlisted' } = {}) {
+  const lists = ghLists?.lists || [];
+  const repoToLists = new Map();
+  for (const l of lists) {
+    for (const rn of l.items) {
+      const low = rn.toLowerCase();
+      if (!repoToLists.has(low)) repoToLists.set(low, []);
+      repoToLists.get(low).push({ id: l.id, name: l.name, isManaged: Boolean(l.isManaged) });
+    }
+  }
+  const plan = [];
+  const summary = {};
+  for (const [repo, e] of Object.entries(state.repos)) {
+    if (e.starredOnGitHub === false || !e.nodeId) continue;
+    const cur = repoToLists.get(repo.toLowerCase()) || [];
+    if (mode === 'unlisted' && cur.length > 0) continue;
+    let targetList = 'Antigravity - Reference';
+    if (e.decision === 'skipped') targetList = 'Antigravity - Skipped';
+    else if (e.installedInAgy || e.decision === 'approved') targetList = 'Antigravity - Installed';
+    else if (e.isSkillOrPlugin || (e.detectedKinds || []).length > 0) targetList = 'Antigravity - Skills Inbox';
+
+    const curManaged = cur.filter((x) => x.isManaged).map((x) => x.name);
+    if (curManaged.length === 1 && curManaged[0] === targetList) continue;
+    const keepCustomIds = cur.filter((x) => !x.isManaged).map((x) => x.id);
+    summary[targetList] = (summary[targetList] || 0) + 1;
+    plan.push({
+      repo,
+      nodeId: e.nodeId,
+      targetList,
+      currentLists: cur.map((x) => x.name),
+      keepCustomIds,
+    });
+  }
+  return { plan, summary };
+}
+
+export async function applyAutoGroup(state, { mode = 'unlisted', dryRun = true } = {}) {
+  const logs = [];
+  const ghLists = await fetchGitHubLists();
+  if (!ghLists.ok) return { ok: false, scopeRequired: ghLists.scopeRequired, error: ghLists.error, logs };
+  const { plan, summary } = planAutoGroup(state, ghLists, { mode });
+  if (dryRun) {
+    return { ok: true, dryRun: true, mode, totalMoves: plan.length, summary, preview: plan.slice(0, 60), logs: [`[DRY-RUN] ${plan.length} repo(s) would be grouped (mode=${mode}).`] };
+  }
+  const idByName = new Map(ghLists.lists.map((l) => [l.name, l.id]));
+  const neededLists = [...new Set(plan.map((p) => p.targetList))];
+  for (const name of neededLists) {
+    if (idByName.has(name)) continue;
+    const cr = await createGitHubList({ name, description: MANAGED_LISTS[name] || 'Managed by AgyStars', isPrivate: false });
+    if (!cr.ok) return { ok: false, scopeRequired: cr.scopeRequired, error: cr.error, logs };
+    idByName.set(name, String(cr.data.createUserList.list.id));
+    logs.push(`Created list: ${name}`);
+  }
+  let moved = 0;
+  for (const item of plan) {
+    const tId = idByName.get(item.targetList);
+    if (!tId) continue;
+    const listIds = [...new Set([...item.keepCustomIds, tId])];
+    const mut = 'mutation($itemId: ID!, $listIds: [ID!]!) { updateUserListsForItem(input: { itemId: $itemId, listIds: $listIds }) { item { __typename } } }';
+    const ur = await ghGraphQL(mut, { itemId: String(item.nodeId), listIds });
+    if (!ur.ok) {
+      if (ur.scopeRequired) return { ok: false, scopeRequired: true, error: ur.error, logs };
+      logs.push(`Failed moving ${item.repo}: ${ur.error}`);
+    } else {
+      moved++;
+    }
+  }
+  const refreshed = await fetchGitHubLists();
+  if (refreshed.ok) {
+    const membership = new Map();
+    for (const l of refreshed.lists) {
+      for (const rn of l.items) {
+        const low = rn.toLowerCase();
+        if (!membership.has(low)) membership.set(low, []);
+        membership.get(low).push(l.name);
+      }
+    }
+    for (const [rk, e] of Object.entries(state.repos)) {
+      e.githubLists = membership.get(rk.toLowerCase()) || [];
+    }
+    saveState(state);
+  }
+  logs.push(`Auto-Group (${mode}): moved ${moved} repo(s).`);
+  return { ok: true, dryRun: false, mode, moved, githubLists: refreshed, logs };
+}
+
+export async function assignReposToGitHubList(state, { repos, listName, action = 'add' }) {
+  const logs = [];
+  const ghLists = await fetchGitHubLists();
+  if (!ghLists.ok) return { ok: false, scopeRequired: ghLists.scopeRequired, error: ghLists.error, logs };
+  const target = ghLists.lists.find((l) => l.name === listName);
+  if (!target) return { ok: false, error: `GitHub Star List not found: ${listName}`, logs };
+  const repoToIds = new Map();
+  for (const l of ghLists.lists) {
+    for (const rn of l.items) {
+      const low = rn.toLowerCase();
+      if (!repoToIds.has(low)) repoToIds.set(low, []);
+      repoToIds.get(low).push(l.id);
+    }
+  }
+  let changed = 0;
+  for (const rName of repos) {
+    const key = findKeyCI(state.repos, rName);
+    if (!key) continue;
+    const e = state.repos[key];
+    if (!e.nodeId) { logs.push(`Skipped ${key}: not starred on GitHub.`); continue; }
+    const cur = new Set(repoToIds.get(key.toLowerCase()) || []);
+    if (action === 'remove') {
+      if (!cur.has(target.id)) continue;
+      cur.delete(target.id);
+    } else {
+      if (cur.has(target.id)) continue;
+      cur.add(target.id);
+    }
+    const mut = 'mutation($itemId: ID!, $listIds: [ID!]!) { updateUserListsForItem(input: { itemId: $itemId, listIds: $listIds }) { item { __typename } } }';
+    const ur = await ghGraphQL(mut, { itemId: String(e.nodeId), listIds: [...cur] });
+    if (!ur.ok) {
+      if (ur.scopeRequired) return { ok: false, scopeRequired: true, error: ur.error, logs };
+      logs.push(`Failed updating ${key}: ${ur.error}`);
+    } else {
+      changed++;
+    }
+  }
+  const refreshed = await fetchGitHubLists();
+  if (refreshed.ok) {
+    const membership = new Map();
+    for (const l of refreshed.lists) {
+      for (const rn of l.items) {
+        const low = rn.toLowerCase();
+        if (!membership.has(low)) membership.set(low, []);
+        membership.get(low).push(l.name);
+      }
+    }
+    for (const [rk, e] of Object.entries(state.repos)) {
+      e.githubLists = membership.get(rk.toLowerCase()) || [];
+    }
+    saveState(state);
+  }
+  logs.push(`${action === 'remove' ? 'Removed' : 'Added'} ${changed} repo(s) ${action === 'remove' ? 'from' : 'to'} "${listName}".`);
+  return { ok: true, changed, githubLists: refreshed, logs };
 }
 
 export async function fetchGitHubLists() {
@@ -657,7 +881,7 @@ export function ensureSkillsJson() {
   return obj.exclude;
 }
 
-export async function getPluginsAndBundles() {
+export async function getPluginsAndBundles(customBundles = {}) {
   const pl = await runCmd('agy', ['plugin', 'list'], 20000);
   const plugins = [];
   let cur = null;
@@ -670,15 +894,18 @@ export async function getPluginsAndBundles() {
       cur.components = line.replace(/^\s*Components:\s*/, '').trim();
     }
   }
-  return { core: CORE_PLUGINS, bundles: BUNDLES, plugins };
+  return { core: CORE_PLUGINS, bundles: BUNDLES, customBundles, plugins };
 }
 
-export async function togglePlugins({ plugin, bundle, enable, resetCore }) {
+export async function togglePlugins({ plugin, bundle, enable, resetCore, customBundles = {} }) {
   if (resetCore) return { ok: true, message: await resetToCore() };
   if (bundle) {
-    if (!Object.prototype.hasOwnProperty.call(BUNDLES, bundle)) return { ok: false, error: `Unknown bundle: ${bundle}` };
+    const list = Object.prototype.hasOwnProperty.call(customBundles, bundle)
+      ? customBundles[bundle]
+      : (Object.prototype.hasOwnProperty.call(BUNDLES, bundle) ? BUNDLES[bundle] : null);
+    if (!list) return { ok: false, error: `Unknown bundle: ${bundle}` };
     const act = enable ? 'enable' : 'disable';
-    for (const p of BUNDLES[bundle]) await runCmd('agy', ['plugin', act, p], 20000);
+    for (const p of list) await runCmd('agy', ['plugin', act, p], 20000);
     return { ok: true, message: `${enable ? 'Enabled' : 'Disabled'} bundle '${bundle}'.` };
   }
   if (plugin && /^[A-Za-z0-9._-]+$/.test(plugin)) {

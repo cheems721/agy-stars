@@ -5,11 +5,12 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import {
-  REPO_RE, PROMPT_PREFIX, CORE_PLUGINS, KEEP_EXCLUDES, MANAGED_LISTS,
+  REPO_RE, PROMPT_PREFIX, CORE_PLUGINS, KEEP_EXCLUDES, MANAGED_LISTS, BUNDLES,
   normalizeIsoUtc, isUpdateDue,
   readState, saveState, findKeyCI, inferMethod, getInstalledIndex, resolveInstalledStatus,
-  scanStars, fetchGitHubLists, createGitHubList, updateGitHubList, deleteGitHubList, setRepoStarred, syncGitHubLists, ghRest,
-  installRepo, resetToCore, ensureSkillsJson, getPluginsAndBundles, togglePlugins,
+  scanStars, fetchGitHubLists, createGitHubList, updateGitHubList, deleteGitHubList,
+  setRepoStarred, fetchRepoPreview, applyAutoGroup, assignReposToGitHubList, ghRest,
+  installRepo, uninstallRepo, resetToCore, ensureSkillsJson, getPluginsAndBundles, togglePlugins,
   getConversations, getScheduleStatus, setSchedule, notifyChat,
 } from './core.mjs';
 
@@ -19,6 +20,14 @@ const args = process.argv.slice(2);
 const shouldOpen = args.includes('--open');
 const portArgIdx = args.indexOf('--port');
 const desiredPort = portArgIdx >= 0 ? Number(args[portArgIdx + 1]) : 47291;
+
+const CACHE = {
+  ghLists: null,
+  pluginsData: null,
+  scheduleState: null,
+  readme: new Map(),
+};
+const README_TTL_MS = 10 * 60 * 1000;
 
 function sendJson(res, status, data) {
   const body = JSON.stringify(data);
@@ -46,19 +55,26 @@ function isLoopbackHost(req) {
   return /^127\.0\.0\.1(:\d+)?$/.test(host) || /^localhost(:\d+)?$/.test(host);
 }
 
-async function buildBootstrap() {
-  const state = readState();
-  const [ghLists, pluginsData, scheduleState] = await Promise.all([
-    fetchGitHubLists(),
-    getPluginsAndBundles(),
-    getScheduleStatus(),
-  ]);
+async function getCachedBootstrap(state, { refreshLists = false, refreshPlugins = false, refreshSchedule = false } = {}) {
+  const st = state || readState();
+  const tasks = [];
+  if (refreshLists || !CACHE.ghLists) {
+    tasks.push(fetchGitHubLists().then((r) => { CACHE.ghLists = r; }));
+  }
+  if (refreshPlugins || !CACHE.pluginsData) {
+    tasks.push(getPluginsAndBundles(st.customBundles).then((r) => { CACHE.pluginsData = r; }));
+  }
+  if (refreshSchedule || !CACHE.scheduleState) {
+    tasks.push(getScheduleStatus().then((r) => { CACHE.scheduleState = r; }));
+  }
+  if (tasks.length) await Promise.all(tasks);
+  if (CACHE.pluginsData) CACHE.pluginsData.customBundles = st.customBundles || {};
   return {
-    state,
+    state: st,
     managedLists: MANAGED_LISTS,
-    githubLists: ghLists,
-    pluginsData,
-    scheduleState,
+    githubLists: CACHE.ghLists,
+    pluginsData: CACHE.pluginsData,
+    scheduleState: CACHE.scheduleState,
     corePlugins: CORE_PLUGINS,
     keepExcludes: KEEP_EXCLUDES,
   };
@@ -92,10 +108,22 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && p === '/api/bootstrap') {
-      return sendJson(res, 200, await buildBootstrap());
+      const force = url.searchParams.get('refresh') === '1';
+      return sendJson(res, 200, await getCachedBootstrap(null, { refreshLists: force, refreshPlugins: force, refreshSchedule: force }));
     }
     if (req.method === 'GET' && p === '/api/conversations') {
       return sendJson(res, 200, await getConversations());
+    }
+    if (req.method === 'GET' && p === '/api/repos/preview') {
+      const repo = String(url.searchParams.get('repo') || '').trim();
+      if (!REPO_RE.test(repo)) return sendJson(res, 400, { ok: false, error: 'Invalid repo name.' });
+      const cached = CACHE.readme.get(repo.toLowerCase());
+      if (cached && (Date.now() - cached.ts) < README_TTL_MS) {
+        return sendJson(res, 200, { ...cached.data, cached: true });
+      }
+      const data = await fetchRepoPreview(repo);
+      if (data.ok) CACHE.readme.set(repo.toLowerCase(), { ts: Date.now(), data });
+      return sendJson(res, data.ok ? 200 : 404, data);
     }
 
     if (req.method === 'POST' && p.startsWith('/api/')) {
@@ -107,8 +135,15 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/scan') {
         const sr = await scanStars(state);
         if (!sr.ok) return sendJson(res, 502, sr);
-        const lr = body.skipLists ? { ok: true, logs: [] } : await syncGitHubLists(state, { dryRun: false });
-        return sendJson(res, 200, { ok: true, scanned: sr.scanned, added: sr.added, removed: sr.removed, listSync: lr, logs: [...sr.logs, ...(lr.logs || [])], bootstrap: await buildBootstrap() });
+        if (sr.githubLists) CACHE.ghLists = sr.githubLists;
+        return sendJson(res, 200, {
+          ok: true,
+          scanned: sr.scanned,
+          added: sr.added,
+          removed: sr.removed,
+          logs: sr.logs,
+          bootstrap: await getCachedBootstrap(state, { refreshPlugins: true }),
+        });
       }
       if (p === '/api/repos/add') {
         const repo = String(body.repo || '').trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/\/+$/, '');
@@ -138,7 +173,7 @@ const server = http.createServer(async (req, res) => {
           skillName: state.repos[key]?.skillName ?? null,
           bundle: state.repos[key]?.bundle || 'standalone',
           detectedKinds: markers,
-          pushedAt: meta.data?.pushed_at || null,
+          pushedAt: normalizeIsoUtc(meta.data?.pushed_at),
           lastSyncedPushedAt: state.repos[key]?.lastSyncedPushedAt ?? null,
           seeded: false,
           description: String(meta.data?.description || state.repos[key]?.description || ''),
@@ -146,49 +181,43 @@ const server = http.createServer(async (req, res) => {
           nodeId: meta.data?.node_id || state.repos[key]?.nodeId || null,
           installedInAgy: inAgy,
           isSkillOrPlugin: markers.length > 0 || inferred !== 'reference' || Boolean(inAgy),
-          customList: String(body.customList || ''),
+          customList: '',
           starredOnGitHub: Boolean(body.starOnGitHub ? starredOk : state.repos[key]?.starredOnGitHub),
+          starredAt: state.repos[key]?.starredAt || (starredOk ? new Date().toISOString().replace(/\.\d{3}Z$/, 'Z') : null),
+          stargazerCount: Number(meta.data?.stargazers_count ?? state.repos[key]?.stargazerCount ?? 0),
+          language: String(meta.data?.language || state.repos[key]?.language || ''),
+          githubLists: state.repos[key]?.githubLists || [],
         };
+        let refreshPlugins = false;
+        let refreshLists = false;
         if (body.installNow) {
           const ir = await installRepo(key, state.repos[key]);
-          logs.push(`${key}: ${ir.ok ? 'Installed' : 'Install failed'} ${ir.log}`);
+          logs.push(`${key}: ${ir.ok ? 'Installed OK' : 'FAILED'} ${ir.log}`);
           if (ir.ok) {
-            state.repos[key].lastSyncedPushedAt = state.repos[key].pushedAt;
+            state.repos[key].lastSyncedPushedAt = normalizeIsoUtc(state.repos[key].pushedAt) || new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
             logs.push(await resetToCore());
             ensureSkillsJson();
+            refreshPlugins = true;
           }
         }
         saveState(state);
-        const lr = await syncGitHubLists(state, { dryRun: false });
-        logs.push(...(lr.logs || []));
-        return sendJson(res, 200, { ok: true, repo: key, logs, bootstrap: await buildBootstrap() });
+        if (body.customList) {
+          const ar = await assignReposToGitHubList(state, { repos: [key], listName: body.customList, action: 'add' });
+          logs.push(...(ar.logs || []));
+          if (ar.githubLists) CACHE.ghLists = ar.githubLists;
+          refreshLists = !ar.githubLists;
+        }
+        return sendJson(res, 200, { ok: true, repo: key, logs, bootstrap: await getCachedBootstrap(state, { refreshLists, refreshPlugins }) });
       }
-      if (p === '/api/repos/update') {
-        const list = Array.isArray(body.repos) ? body.repos : [];
-        const dropCustomFor = new Map();
-        let changed = 0;
-        for (const rName of list) {
-          const key = findKeyCI(state.repos, rName);
-          if (!key) continue;
-          const e = state.repos[key];
-          if (body.decision) {
-            e.decision = body.decision;
-            e.autoSync = body.decision === 'approved';
-            if (body.decision === 'approved' && e.installMethod === 'reference') e.installMethod = 'agy-plugin';
-          }
-          if (typeof body.autoSync === 'boolean') e.autoSync = body.autoSync;
-          if (typeof body.customList === 'string') {
-            if (e.customList && !Object.prototype.hasOwnProperty.call(MANAGED_LISTS, e.customList) && e.customList !== body.customList) {
-              dropCustomFor.set(key.toLowerCase(), e.customList);
-            }
-            e.customList = body.customList;
-          }
-          if (body.installMethod) e.installMethod = body.installMethod;
-          changed++;
-        }
-        saveState(state);
-        const lr = body.syncLists ? await syncGitHubLists(state, { dryRun: false, dropCustomFor }) : { ok: true, logs: [] };
-        return sendJson(res, 200, { ok: true, changed, logs: [`Updated ${changed} repo(s).`, ...(lr.logs || [])], bootstrap: await buildBootstrap() });
+      if (p === '/api/repos/set-lists') {
+        const repos = Array.isArray(body.repos) ? body.repos : [];
+        const listName = String(body.listName || '').trim();
+        const action = body.action === 'remove' ? 'remove' : 'add';
+        if (!repos.length || !listName) return sendJson(res, 400, { ok: false, error: 'Select repos and a GitHub list.' });
+        const ar = await assignReposToGitHubList(state, { repos, listName, action });
+        if (!ar.ok) return sendJson(res, 502, ar);
+        if (ar.githubLists) CACHE.ghLists = ar.githubLists;
+        return sendJson(res, 200, { ok: true, changed: ar.changed, logs: ar.logs, bootstrap: await getCachedBootstrap(state) });
       }
       if (p === '/api/repos/star') {
         const rawRepo = String(body.repo || '').trim();
@@ -202,23 +231,21 @@ const server = http.createServer(async (req, res) => {
         if (e) {
           if (star) {
             e.starredOnGitHub = true;
+            e.starredAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
             if (sr.nodeId) e.nodeId = sr.nodeId;
-            if (sr.pushedAt) e.pushedAt = sr.pushedAt;
+            if (sr.pushedAt) e.pushedAt = normalizeIsoUtc(sr.pushedAt);
             if (sr.description) e.description = sr.description;
             if (sr.htmlUrl) e.htmlUrl = sr.htmlUrl;
           } else if (e.installedInAgy || e.decision === 'approved') {
             e.starredOnGitHub = false;
             e.nodeId = null;
+            e.githubLists = [];
           } else {
             delete state.repos[key];
           }
           saveState(state);
         }
-        if (star && e) {
-          const lr = await syncGitHubLists(state, { dryRun: false });
-          logs.push(...(lr.logs || []));
-        }
-        return sendJson(res, 200, { ok: true, logs, bootstrap: await buildBootstrap() });
+        return sendJson(res, 200, { ok: true, logs, bootstrap: await getCachedBootstrap(state) });
       }
       if (p === '/api/repos/install') {
         const repos = Array.isArray(body.repos) ? body.repos : [];
@@ -249,8 +276,7 @@ const server = http.createServer(async (req, res) => {
           state.lastSyncUtc = new Date().toISOString();
         }
         saveState(state);
-        const lr = await syncGitHubLists(state, { dryRun: false });
-        logs.push(...(lr.logs || []));
+        const boot = await getCachedBootstrap(state, { refreshPlugins: installed.length > 0 });
         if (installed.length === 0 && failed.length > 0) {
           return sendJson(res, 502, {
             ok: false,
@@ -258,10 +284,28 @@ const server = http.createServer(async (req, res) => {
             installed,
             failed,
             logs,
-            bootstrap: await buildBootstrap(),
+            bootstrap: boot,
           });
         }
-        return sendJson(res, 200, { ok: true, installed, failed, logs, bootstrap: await buildBootstrap() });
+        return sendJson(res, 200, { ok: true, installed, failed, logs, bootstrap: boot });
+      }
+      if (p === '/api/repos/uninstall') {
+        const rawRepo = String(body.repo || '').trim();
+        if (!REPO_RE.test(rawRepo)) return sendJson(res, 400, { ok: false, error: 'Invalid repo name.' });
+        const key = findKeyCI(state.repos, rawRepo);
+        if (!key) return sendJson(res, 404, { ok: false, error: 'Repo not found in state.' });
+        const e = state.repos[key];
+        const ur = await uninstallRepo(key, e);
+        if (!ur.ok) return sendJson(res, 502, { ok: false, error: ur.log, logs: [ur.log] });
+        e.installedInAgy = '';
+        e.autoSync = false;
+        e.decision = 'pending';
+        saveState(state);
+        return sendJson(res, 200, {
+          ok: true,
+          logs: [`${key}: ${ur.log}`],
+          bootstrap: await getCachedBootstrap(state, { refreshPlugins: true }),
+        });
       }
       if (p === '/api/sync') {
         const dryRun = Boolean(body.dryRun);
@@ -290,12 +334,12 @@ const server = http.createServer(async (req, res) => {
           }
         }
         if (!updated.length && !failed.length) logs.push('All approved autoSync repos are up to date.');
-        if (!dryRun) {
+        if (!dryRun && updated.length > 0) {
           logs.push(await resetToCore());
           ensureSkillsJson();
           state.lastSyncUtc = new Date().toISOString();
           saveState(state);
-        } else {
+        } else if (dryRun) {
           logs.push(`[DRY-RUN] Would reset to core: ${CORE_PLUGINS.join(', ')}`);
           logs.push(`[DRY-RUN] Would preserve skills.json excludes: ${KEEP_EXCLUDES.join(', ')}`);
         }
@@ -306,12 +350,13 @@ const server = http.createServer(async (req, res) => {
         } else if (dryRun) {
           logs.push(`[DRY-RUN] Prompt preview: ${prompt}`);
         }
+        const boot = await getCachedBootstrap(state, { refreshPlugins: !dryRun && updated.length > 0 });
         return sendJson(res, failed.length > 0 && updated.length === 0 ? 502 : 200, {
           ok: failed.length === 0 || updated.length > 0,
           updated,
           failed,
           logs,
-          bootstrap: await buildBootstrap(),
+          bootstrap: boot,
         });
       }
       if (p === '/api/lists/create') {
@@ -319,7 +364,7 @@ const server = http.createServer(async (req, res) => {
         if (!name) return sendJson(res, 400, { ok: false, error: 'List name is required.' });
         const cr = await createGitHubList({ name, description: String(body.description || ''), isPrivate: Boolean(body.isPrivate) });
         if (!cr.ok) return sendJson(res, 502, cr);
-        return sendJson(res, 200, { ok: true, logs: [`Created GitHub Star List: ${name}`], bootstrap: await buildBootstrap() });
+        return sendJson(res, 200, { ok: true, logs: [`Created GitHub Star List: ${name}`], bootstrap: await getCachedBootstrap(state, { refreshLists: true }) });
       }
       if (p === '/api/lists/update') {
         const listId = String(body.listId || '').trim();
@@ -333,11 +378,11 @@ const server = http.createServer(async (req, res) => {
         if (!ur.ok) return sendJson(res, 502, ur);
         if (oldName && oldName !== name) {
           for (const e of Object.values(state.repos)) {
-            if (e.customList === oldName) e.customList = name;
+            e.githubLists = (e.githubLists || []).map((ln) => (ln === oldName ? name : ln));
           }
           saveState(state);
         }
-        return sendJson(res, 200, { ok: true, logs: [`Updated GitHub Star List: ${name}`], bootstrap: await buildBootstrap() });
+        return sendJson(res, 200, { ok: true, logs: [`Updated GitHub Star List: ${name}`], bootstrap: await getCachedBootstrap(state, { refreshLists: true }) });
       }
       if (p === '/api/lists/delete') {
         const listId = String(body.listId || '').trim();
@@ -350,30 +395,61 @@ const server = http.createServer(async (req, res) => {
         if (!dr.ok) return sendJson(res, 502, dr);
         if (name) {
           for (const e of Object.values(state.repos)) {
-            if (e.customList === name) e.customList = '';
+            e.githubLists = (e.githubLists || []).filter((ln) => ln !== name);
           }
           saveState(state);
         }
-        return sendJson(res, 200, { ok: true, logs: [`Deleted GitHub Star List: ${name || listId}`], bootstrap: await buildBootstrap() });
+        return sendJson(res, 200, { ok: true, logs: [`Deleted GitHub Star List: ${name || listId}`], bootstrap: await getCachedBootstrap(state, { refreshLists: true }) });
       }
-      if (p === '/api/lists/sync') {
-        const lr = await syncGitHubLists(state, { dryRun: Boolean(body.dryRun) });
-        return sendJson(res, lr.ok ? 200 : 502, { ...lr, bootstrap: await buildBootstrap() });
+      if (p === '/api/lists/autogroup') {
+        const mode = body.mode === 'all' ? 'all' : 'unlisted';
+        const dryRun = Boolean(body.dryRun);
+        const ag = await applyAutoGroup(state, { mode, dryRun });
+        if (!ag.ok) return sendJson(res, 502, ag);
+        if (!dryRun && ag.githubLists) CACHE.ghLists = ag.githubLists;
+        return sendJson(res, 200, dryRun ? ag : { ...ag, bootstrap: await getCachedBootstrap(state) });
+      }
+      if (p === '/api/bundles/save') {
+        const name = String(body.name || '').trim();
+        const plugins = Array.isArray(body.plugins) ? [...new Set(body.plugins.map(String).filter((x) => /^[A-Za-z0-9._-]+$/.test(x)))] : [];
+        if (!name || name.length > 40) return sendJson(res, 400, { ok: false, error: 'Bundle name is required (max 40 chars).' });
+        if (name.toLowerCase() === 'core' || Object.prototype.hasOwnProperty.call(BUNDLES, name)) {
+          return sendJson(res, 400, { ok: false, error: `Cannot overwrite built-in bundle "${name}".` });
+        }
+        if (!plugins.length) return sendJson(res, 400, { ok: false, error: 'Pick at least one plugin for the bundle.' });
+        state.customBundles[name] = plugins;
+        saveState(state);
+        return sendJson(res, 200, { ok: true, logs: [`Saved custom bundle "${name}" (${plugins.length} plugin(s)).`], bootstrap: await getCachedBootstrap(state) });
+      }
+      if (p === '/api/bundles/delete') {
+        const name = String(body.name || '').trim();
+        if (!name || !Object.prototype.hasOwnProperty.call(state.customBundles, name)) {
+          return sendJson(res, 404, { ok: false, error: `Custom bundle not found: ${name}` });
+        }
+        delete state.customBundles[name];
+        saveState(state);
+        return sendJson(res, 200, { ok: true, logs: [`Deleted custom bundle "${name}".`], bootstrap: await getCachedBootstrap(state) });
       }
       if (p === '/api/plugins/toggle') {
-        const tr = await togglePlugins(body);
-        return sendJson(res, tr.ok ? 200 : 400, { ...tr, logs: [tr.message || tr.error], bootstrap: await buildBootstrap() });
+        const tr = await togglePlugins({ ...body, customBundles: state.customBundles });
+        return sendJson(res, tr.ok ? 200 : 400, {
+          ...tr,
+          logs: [tr.message || tr.error],
+          bootstrap: await getCachedBootstrap(state, { refreshPlugins: true }),
+        });
       }
       if (p === '/api/settings') {
         if (typeof body.chatId === 'string') state.chatId = body.chatId.trim();
         if (typeof body.guidePath === 'string' && body.guidePath.trim()) state.guidePath = body.guidePath.trim();
         saveState(state);
         const logs = ['Saved settings.'];
+        let refreshSchedule = false;
         if (typeof body.scheduleEnabled === 'boolean') {
           const sr = await setSchedule({ enabled: body.scheduleEnabled, dailyAt: body.dailyAt || '09:30' });
           logs.push(sr.message || (sr.ok ? 'Schedule updated.' : sr.error));
+          refreshSchedule = true;
         }
-        return sendJson(res, 200, { ok: true, logs, bootstrap: await buildBootstrap() });
+        return sendJson(res, 200, { ok: true, logs, bootstrap: await getCachedBootstrap(state, { refreshSchedule }) });
       }
       if (p === '/api/shutdown') {
         sendJson(res, 200, { ok: true });

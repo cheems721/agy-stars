@@ -167,17 +167,28 @@ function Read-AgyStarsState {
         isSkillOrPlugin    = if ($v.PSObject.Properties['isSkillOrPlugin']) { [bool]$v.isSkillOrPlugin } else { ($kinds.Count -gt 0 -or [string]$v.installMethod -ne 'reference') }
         customList         = if ($v.PSObject.Properties['customList'] -and $v.customList) { [string]$v.customList } else { '' }
         starredOnGitHub    = if ($v.PSObject.Properties['starredOnGitHub']) { [bool]$v.starredOnGitHub } else { ([bool]$v.nodeId -or -not [bool]$v.seeded) }
+        starredAt          = if ($v.PSObject.Properties['starredAt']) { (ConvertTo-AgyIsoUtc $v.starredAt) } else { $null }
+        stargazerCount     = if ($v.PSObject.Properties['stargazerCount']) { [int]$v.stargazerCount } else { 0 }
+        language           = if ($v.PSObject.Properties['language'] -and $v.language) { [string]$v.language } else { '' }
+        githubLists        = if ($v.PSObject.Properties['githubLists'] -and $null -ne $v.githubLists) { @($v.githubLists) } else { @() }
       }
     }
   }
+  $customBundles = [ordered]@{}
+  if ($raw.PSObject.Properties['customBundles'] -and $null -ne $raw.customBundles) {
+    foreach ($bp in $raw.customBundles.PSObject.Properties) {
+      $customBundles[$bp.Name] = @($bp.Value | ForEach-Object { [string]$_ })
+    }
+  }
   return [ordered]@{
-    version     = if ($raw.version) { [int]$raw.version } else { 1 }
-    githubUser  = if ($raw.githubUser) { [string]$raw.githubUser } else { $script:AgyStarsDefaultUser }
-    chatId      = if ($raw.chatId) { [string]$raw.chatId } else { '' }
-    guidePath   = if ($raw.guidePath) { [string]$raw.guidePath } else { $script:AgyStarsDefaultGuide }
-    lastScanUtc = $raw.lastScanUtc
-    lastSyncUtc = $raw.lastSyncUtc
-    repos       = $repos
+    version       = if ($raw.version) { [int]$raw.version } else { 2 }
+    githubUser    = if ($raw.githubUser) { [string]$raw.githubUser } else { $script:AgyStarsDefaultUser }
+    chatId        = if ($raw.chatId) { [string]$raw.chatId } else { '' }
+    guidePath     = if ($raw.guidePath) { [string]$raw.guidePath } else { $script:AgyStarsDefaultGuide }
+    lastScanUtc   = $raw.lastScanUtc
+    lastSyncUtc   = $raw.lastSyncUtc
+    customBundles = $customBundles
+    repos         = $repos
   }
 }
 

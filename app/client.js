@@ -1,9 +1,11 @@
 const CSRF = document.querySelector('meta[name="agy-csrf"]')?.content || '';
 let DATA = null;
 let ACTIVE_TAB = 'stars';
-let ACTIVE_STATUS = 'inbox';
-let INITIALIZED = false;
+let ACTIVE_VIEW = { type: 'smart', id: 'all' };
+let SKILL_FILTER = 'all';
 let BUSY_COUNT = 0;
+let PREVIEW_REPO = '';
+let BUNDLE_SELECTED = new Set();
 const SELECTED = new Set();
 let LOG_LINES = [];
 
@@ -13,13 +15,8 @@ function escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-function isStarred(e) {
-  return e.starredOnGitHub !== false;
-}
-
-function isSkillRepo(e) {
-  return Boolean(e.isSkillOrPlugin || (e.detectedKinds || []).length);
-}
+function isStarred(e) { return e.starredOnGitHub !== false; }
+function isSkillRepo(e) { return Boolean(e.isSkillOrPlugin || (e.detectedKinds || []).length); }
 
 function parseUtcSec(val) {
   if (!val) return 0;
@@ -36,8 +33,14 @@ function isUpdateDue(e) {
   const pSec = parseUtcSec(e.pushedAt);
   const sSec = parseUtcSec(e.lastSyncedPushedAt);
   if (pSec && sSec) return pSec > sSec;
-  if (!e.seeded && !sSec && pSec > 0) return true;
-  return false;
+  return Boolean(!e.seeded && !sSec && pSec > 0);
+}
+
+function formatStars(n) {
+  const num = Number(n || 0);
+  if (!num) return '';
+  if (num >= 1000) return `${(num / 1000).toFixed(num >= 10000 ? 0 : 1)}k`;
+  return String(num);
 }
 
 function formatRelativeDate(iso) {
@@ -55,6 +58,44 @@ function formatRelativeDate(iso) {
   const mo = Math.floor(day / 30);
   if (mo < 12) return `${mo}mo ago`;
   return `${Math.floor(mo / 12)}y ago`;
+}
+
+function renderSafeMarkdown(raw) {
+  const text = String(raw || '');
+  const codeBlocks = [];
+  let work = text.replace(/```[^\n]*\n([\s\S]*?)```/g, (_, code) => {
+    const idx = codeBlocks.length;
+    codeBlocks.push(`<pre><code>${escapeHtml(code)}</code></pre>`);
+    return `@@CODEBLOCK_${idx}@@`;
+  });
+  const lines = work.split(/\r?\n/);
+  const out = [];
+  let inList = false;
+  const closeList = () => { if (inList) { out.push('</ul>'); inList = false; } };
+  const inlineFmt = (line) => {
+    let s = escapeHtml(line);
+    s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+    s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/\[([^\]]+)\]\((https:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    return s;
+  };
+  for (const line of lines) {
+    const mBlock = line.trim().match(/^@@CODEBLOCK_(\d+)@@$/);
+    if (mBlock) { closeList(); out.push(codeBlocks[Number(mBlock[1])]); continue; }
+    if (/^###\s+/.test(line)) { closeList(); out.push(`<h3>${inlineFmt(line.replace(/^###\s+/, ''))}</h3>`); continue; }
+    if (/^##\s+/.test(line)) { closeList(); out.push(`<h2>${inlineFmt(line.replace(/^##\s+/, ''))}</h2>`); continue; }
+    if (/^#\s+/.test(line)) { closeList(); out.push(`<h1>${inlineFmt(line.replace(/^#\s+/, ''))}</h1>`); continue; }
+    if (/^\s*[-*]\s+/.test(line)) {
+      if (!inList) { out.push('<ul>'); inList = true; }
+      out.push(`<li>${inlineFmt(line.replace(/^\s*[-*]\s+/, ''))}</li>`);
+      continue;
+    }
+    if (!line.trim()) { closeList(); continue; }
+    closeList();
+    out.push(`<p>${inlineFmt(line)}</p>`);
+  }
+  closeList();
+  return out.join('\n');
 }
 
 function toast(msg) {
@@ -107,174 +148,178 @@ function withBusy(btn, fn) {
     .finally(() => { if (btn) btn.disabled = false; });
 }
 
-function getManagedAndCustomLists() {
-  const managedSet = new Set(Object.keys(DATA?.managedLists || {}));
-  const managed = [...managedSet];
-  const customSet = new Set();
+function buildListMembershipMap() {
+  const map = new Map();
   for (const l of (DATA?.githubLists?.lists || [])) {
-    if (!managedSet.has(l.name)) customSet.add(l.name);
+    for (const rn of (l.items || [])) {
+      const low = rn.toLowerCase();
+      if (!map.has(low)) map.set(low, []);
+      map.get(low).push(l.name);
+    }
   }
-  for (const r of Object.values(DATA?.state?.repos || {})) {
-    if (r.customList && !managedSet.has(r.customList)) customSet.add(r.customList);
-  }
-  const custom = [...customSet].sort((a, b) => a.localeCompare(b));
-  return { managed, custom };
+  return map;
 }
 
-function buildListOptionsHtml({ includePlaceholder = '', autoValue = '', autoLabel = '', selected = '' } = {}) {
-  const { managed, custom } = getManagedAndCustomLists();
-  const parts = [];
-  if (includePlaceholder) parts.push(`<option value="">${escapeHtml(includePlaceholder)}</option>`);
-  if (autoLabel) {
-    parts.push(`<optgroup label="Automatic"><option value="${escapeHtml(autoValue)}" ${selected === autoValue ? 'selected' : ''}>${escapeHtml(autoLabel)}</option></optgroup>`);
-  }
-  if (managed.length) {
-    parts.push(`<optgroup label="Antigravity Lists">${managed.map((n) => `<option value="${escapeHtml(n)}" ${selected === n ? 'selected' : ''}>${escapeHtml(n)}</option>`).join('')}</optgroup>`);
-  }
-  if (custom.length) {
-    parts.push(`<optgroup label="Your Custom Lists">${custom.map((n) => `<option value="${escapeHtml(n)}" ${selected === n ? 'selected' : ''}>${escapeHtml(n)}</option>`).join('')}</optgroup>`);
-  }
-  return parts.join('');
-}
-
-function effectiveList(entry) {
-  if (entry.customList) return entry.customList;
-  if (entry.decision === 'skipped') return 'Antigravity - Skipped';
-  if (entry.decision === 'reference') return 'Antigravity - Reference';
-  if (entry.decision === 'approved' || entry.installedInAgy) return 'Antigravity - Installed';
-  return isSkillRepo(entry) ? 'Antigravity - Skills Inbox' : 'Antigravity - Reference';
-}
-
-function isApprovedOrInstalled(e) {
-  return e.decision === 'approved' || (Boolean(e.installedInAgy) && e.decision !== 'skipped' && e.decision !== 'reference');
-}
-
-function applyStatusSelection(statusId) {
-  ACTIVE_STATUS = statusId;
-  $('listFilter').value = '';
-  if (statusId === 'inbox') {
-    $('onlySkills').checked = true;
-  } else if (statusId === 'all' || statusId === 'reference' || statusId === 'skipped' || statusId === 'local' || statusId === 'updates' || statusId === 'approved') {
-    $('onlySkills').checked = false;
-  }
-  renderFiltersAndDropdowns();
-  renderStars();
+function getRepoLists(name, e, membership) {
+  if (membership) return membership.get(name.toLowerCase()) || e.githubLists || [];
+  return e.githubLists || [];
 }
 
 function getFilteredRows() {
   const repos = Object.entries(DATA?.state?.repos || {});
+  const membership = buildListMembershipMap();
   const q = $('searchInput').value.trim().toLowerCase();
-  const listF = $('listFilter').value;
-  const onlySkills = $('onlySkills').checked;
-  const sortMode = $('sortSelect').value || 'name';
+  const sortMode = $('sortSelect').value || 'starred_desc';
 
-  const filtered = repos.filter(([name, e]) => {
+  const rows = repos.filter(([name, e]) => {
+    const lists = getRepoLists(name, e, membership);
+    if (ACTIVE_VIEW.type === 'smart') {
+      if (ACTIVE_VIEW.id === 'all' && !isStarred(e)) return false;
+      if (ACTIVE_VIEW.id === 'unlisted' && (!isStarred(e) || lists.length > 0)) return false;
+      if (ACTIVE_VIEW.id === 'installed' && !e.installedInAgy) return false;
+      if (ACTIVE_VIEW.id === 'updates' && !isUpdateDue(e)) return false;
+      if (ACTIVE_VIEW.id === 'local' && isStarred(e)) return false;
+    } else if (ACTIVE_VIEW.type === 'list') {
+      if (!lists.includes(ACTIVE_VIEW.name)) return false;
+    }
     const skill = isSkillRepo(e);
-    if (ACTIVE_STATUS === 'all' && !isStarred(e)) return false;
-    if (ACTIVE_STATUS === 'local' && isStarred(e)) return false;
-    if (ACTIVE_STATUS === 'updates' && !isUpdateDue(e)) return false;
-    if (ACTIVE_STATUS === 'inbox' && e.decision !== 'pending') return false;
-    if (ACTIVE_STATUS === 'approved' && !isApprovedOrInstalled(e)) return false;
-    if (ACTIVE_STATUS === 'skipped' && e.decision !== 'skipped') return false;
-    if (ACTIVE_STATUS === 'reference' && e.decision !== 'reference') return false;
-    if (onlySkills && !skill && !e.installedInAgy) return false;
-    if (listF && effectiveList(e) !== listF) return false;
+    if (SKILL_FILTER === 'skills' && !skill && !e.installedInAgy) return false;
+    if (SKILL_FILTER === 'other' && (skill || e.installedInAgy)) return false;
     if (q) {
-      const hay = `${name} ${e.description} ${(e.detectedKinds || []).join(' ')} ${e.installedInAgy} ${e.customList || ''}`.toLowerCase();
+      const hay = `${name} ${e.description} ${e.language || ''} ${(e.detectedKinds || []).join(' ')} ${e.installedInAgy} ${lists.join(' ')}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
 
-  filtered.sort((a, b) => {
+  rows.sort((a, b) => {
     const [nA, eA] = a;
     const [nB, eB] = b;
-    if (sortMode === 'updated') {
-      const tA = eA.pushedAt ? Date.parse(eA.pushedAt) : 0;
-      const tB = eB.pushedAt ? Date.parse(eB.pushedAt) : 0;
-      if (tA !== tB) return tB - tA;
-    } else if (sortMode === 'skills') {
-      const sA = (isUpdateDue(eA) ? 4 : 0) + (eA.decision === 'pending' ? 2 : 0) + (isSkillRepo(eA) ? 1 : 0);
-      const sB = (isUpdateDue(eB) ? 4 : 0) + (eB.decision === 'pending' ? 2 : 0) + (isSkillRepo(eB) ? 1 : 0);
-      if (sA !== sB) return sB - sA;
-    } else if (sortMode === 'installed') {
-      const iA = eA.installedInAgy ? 1 : 0;
-      const iB = eB.installedInAgy ? 1 : 0;
-      if (iA !== iB) return iB - iA;
+    if (sortMode === 'starred_desc') {
+      const d = parseUtcSec(eB.starredAt) - parseUtcSec(eA.starredAt);
+      if (d !== 0) return d;
+    } else if (sortMode === 'starred_asc') {
+      const d = (parseUtcSec(eA.starredAt) || Infinity) - (parseUtcSec(eB.starredAt) || Infinity);
+      if (d !== 0) return d;
+    } else if (sortMode === 'stars_desc') {
+      const d = Number(eB.stargazerCount || 0) - Number(eA.stargazerCount || 0);
+      if (d !== 0) return d;
+    } else if (sortMode === 'updated_desc') {
+      const d = parseUtcSec(eB.pushedAt) - parseUtcSec(eA.pushedAt);
+      if (d !== 0) return d;
     }
     return nA.localeCompare(nB);
   });
-  return filtered;
+  return rows;
 }
 
-function renderStatsAndCounts() {
-  const entries = Object.values(DATA.state.repos || {});
-  const counts = {
-    starred: entries.filter((e) => isStarred(e)).length,
-    local: entries.filter((e) => !isStarred(e)).length,
-    inbox: entries.filter((e) => e.decision === 'pending' && isSkillRepo(e)).length,
-    approved: entries.filter((e) => isApprovedOrInstalled(e)).length,
-    updates: entries.filter((e) => isUpdateDue(e)).length,
-    skipped: entries.filter((e) => e.decision === 'skipped').length,
-    reference: entries.filter((e) => e.decision === 'reference').length,
+function renderSidebarAndHeader() {
+  const entries = Object.entries(DATA?.state?.repos || {});
+  const membership = buildListMembershipMap();
+  const starred = entries.filter(([, e]) => isStarred(e)).length;
+  const unlisted = entries.filter(([n, e]) => isStarred(e) && getRepoLists(n, e, membership).length === 0).length;
+  const installed = entries.filter(([, e]) => Boolean(e.installedInAgy)).length;
+  const updates = entries.filter(([, e]) => isUpdateDue(e)).length;
+  const localOnly = entries.filter(([, e]) => !isStarred(e)).length;
+
+  $('tabStarsCount').textContent = String(starred);
+  const plugins = DATA?.pluginsData?.plugins || [];
+  const enabledCount = plugins.filter((p) => p.enabled).length;
+  $('tabPluginsCount').textContent = `${enabledCount}/${plugins.length}`;
+
+  const updBtn = $('btnUpdateAll');
+  updBtn.hidden = updates === 0;
+  updBtn.textContent = `Update All (${updates})`;
+
+  const smartItems = [
+    ['all', 'All GitHub Stars', starred],
+    ['unlisted', 'Unlisted', unlisted],
+    ['installed', 'Installed in Antigravity', installed],
+    ['updates', 'Updates Due', updates],
+  ];
+  if (localOnly > 0) smartItems.push(['local', 'Local Only (not starred)', localOnly]);
+
+  $('smartViews').innerHTML = smartItems.map(([id, label, count]) => {
+    const active = ACTIVE_VIEW.type === 'smart' && ACTIVE_VIEW.id === id;
+    return `<button type="button" class="nav-item ${active ? 'active' : ''}" data-smart="${id}"><span class="nav-label">${escapeHtml(label)}</span><span class="nav-count">${count}</span></button>`;
+  }).join('');
+  for (const b of $('smartViews').querySelectorAll('button')) {
+    b.addEventListener('click', () => {
+      ACTIVE_VIEW = { type: 'smart', id: b.dataset.smart };
+      renderSidebarAndHeader();
+      renderStars();
+    });
+  }
+
+  const lists = DATA?.githubLists?.lists || [];
+  if (!lists.length) {
+    $('githubListsNav').innerHTML = `<p class="muted" style="padding:4px 8px">No GitHub Star Lists yet.</p>`;
+  } else {
+    $('githubListsNav').innerHTML = lists.map((l) => {
+      const active = ACTIVE_VIEW.type === 'list' && ACTIVE_VIEW.name === l.name;
+      const actions = l.isManaged ? '' : `<span class="nav-actions"><button type="button" class="icon-btn list-edit" data-list-id="${escapeHtml(l.id)}" title="Edit list">✎</button><button type="button" class="icon-btn danger list-del" data-list-id="${escapeHtml(l.id)}" data-list-name="${escapeHtml(l.name)}" title="Delete list">✕</button></span>`;
+      return `<div class="nav-row"><button type="button" class="nav-item ${active ? 'active' : ''}" data-list-name="${escapeHtml(l.name)}"><span class="nav-label">${escapeHtml(l.name)}</span><span class="nav-count">${l.items.length}</span></button>${actions}</div>`;
+    }).join('');
+    for (const b of $('githubListsNav').querySelectorAll('.nav-item')) {
+      b.addEventListener('click', () => {
+        ACTIVE_VIEW = { type: 'list', name: b.dataset.listName };
+        renderSidebarAndHeader();
+        renderStars();
+      });
+    }
+    for (const b of $('githubListsNav').querySelectorAll('.list-edit')) {
+      b.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const target = lists.find((x) => x.id === b.dataset.listId);
+        if (!target) return;
+        $('editListId').value = target.id;
+        $('editListOldName').value = target.name;
+        $('editListName').value = target.name;
+        $('editListDesc').value = target.description || '';
+        $('editListPrivate').checked = Boolean(target.isPrivate);
+        $('editListDialog').showModal();
+      });
+    }
+    for (const b of $('githubListsNav').querySelectorAll('.list-del')) {
+      b.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const lName = b.dataset.listName;
+        if (!confirm(`Delete GitHub Star List "${lName}"? Your repos will stay starred.`)) return;
+        withBusy(b, async () => {
+          await api('/api/lists/delete', 'POST', { listId: b.dataset.listId, name: lName });
+          if (ACTIVE_VIEW.type === 'list' && ACTIVE_VIEW.name === lName) ACTIVE_VIEW = { type: 'smart', id: 'all' };
+          toast(`Deleted list "${lName}"`);
+        });
+      });
+    }
+  }
+
+  const listOpts = lists.map((l) => `<option value="${escapeHtml(l.name)}">${escapeHtml(l.name)}</option>`).join('');
+  $('bulkListSelect').innerHTML = `<option value="">Add to GitHub List…</option>${listOpts}`;
+  $('addRepoList').innerHTML = `<option value="">None (leave unlisted)</option>${listOpts}`;
+  $('scopeBanner').hidden = !DATA?.githubLists?.scopeRequired;
+
+  const titleMap = {
+    all: ['All GitHub Stars', 'Your exact GitHub stars, read-only until you choose to group or install.'],
+    unlisted: ['Unlisted Stars', 'Stars that are not inside any GitHub Star List yet.'],
+    installed: ['Installed in Antigravity', 'Plugins and skills currently detected on this PC.'],
+    updates: ['Updates Due', 'Approved plugins & skills with newer commits on GitHub.'],
+    local: ['Local Only', 'Installed/approved locally even though they are not starred on GitHub.'],
   };
-  const tiles = [
-    ['all', counts.starred, 'GitHub Stars'],
-    ['inbox', counts.inbox, 'Skills Inbox'],
-    ['approved', counts.approved, 'Approved & Installed'],
-    ['updates', counts.updates, 'Updates Due'],
-  ];
-  if (counts.local > 0) tiles.push(['local', counts.local, 'Local Only (not starred)']);
-
-  $('statsStrip').innerHTML = tiles.map(([id, num, label]) =>
-    `<button type="button" class="stat-tile ${ACTIVE_STATUS === id ? 'active' : ''}" data-status="${id}"><div class="stat-value">${num}</div><div class="stat-label">${escapeHtml(label)}</div></button>`
-  ).join('');
-  for (const b of $('statsStrip').querySelectorAll('button')) {
-    b.addEventListener('click', () => applyStatusSelection(b.dataset.status));
+  if (ACTIVE_VIEW.type === 'smart') {
+    const [t, s] = titleMap[ACTIVE_VIEW.id] || ['Stars', ''];
+    $('activeViewTitle').textContent = t;
+    $('activeViewSub').textContent = s;
+  } else {
+    const lObj = lists.find((x) => x.name === ACTIVE_VIEW.name);
+    $('activeViewTitle').textContent = ACTIVE_VIEW.name;
+    $('activeViewSub').textContent = lObj?.description || 'GitHub Star List';
   }
-  return counts;
-}
-
-function renderFiltersAndDropdowns() {
-  const counts = renderStatsAndCounts();
-  const pills = [
-    ['inbox', `Skills Inbox (${counts.inbox})`],
-    ['approved', `Approved & Installed (${counts.approved})`],
-    ['skipped', `Skipped (${counts.skipped})`],
-    ['reference', `Reference (${counts.reference})`],
-    ['all', `All GitHub Stars (${counts.starred})`],
-  ];
-  if (counts.local > 0) pills.push(['local', `Local Only (${counts.local})`]);
-  if (counts.updates > 0) pills.push(['updates', `Updates Due (${counts.updates})`]);
-
-  $('filterPills').innerHTML = pills.map(([id, label]) =>
-    `<button type="button" class="pill ${ACTIVE_STATUS === id ? 'active' : ''}" data-status="${id}">${escapeHtml(label)}</button>`
-  ).join('');
-  for (const b of $('filterPills').querySelectorAll('button')) {
-    b.addEventListener('click', () => applyStatusSelection(b.dataset.status));
-  }
-
-  const prevFilter = $('listFilter').value;
-  $('listFilter').innerHTML = buildListOptionsHtml({ includePlaceholder: 'All lists' });
-  $('listFilter').value = prevFilter;
-  $('bulkListSelect').innerHTML = buildListOptionsHtml({
-    includePlaceholder: 'Assign to GitHub List…',
-    autoValue: '__AUTO__',
-    autoLabel: 'Auto (by status)',
-  });
-  $('addRepoList').innerHTML = buildListOptionsHtml({
-    includePlaceholder: 'Auto (based on status)',
-  });
-  $('scopeBanner').hidden = !DATA.githubLists?.scopeRequired;
 }
 
 function syncSelectVisibleCheckbox(rows) {
   const sv = $('selectVisible');
-  if (!rows.length) {
-    sv.checked = false;
-    sv.indeterminate = false;
-    return;
-  }
+  if (!rows.length) { sv.checked = false; sv.indeterminate = false; return; }
   const checkedVisible = rows.filter(([name]) => SELECTED.has(name)).length;
   sv.checked = checkedVisible === rows.length;
   sv.indeterminate = checkedVisible > 0 && checkedVisible < rows.length;
@@ -285,13 +330,9 @@ function renderStars() {
     if (!Object.prototype.hasOwnProperty.call(DATA?.state?.repos || {}, k)) SELECTED.delete(k);
   }
   const rows = getFilteredRows();
-  const totalInState = Object.keys(DATA?.state?.repos || {}).length;
-  const meta = $('resultsMeta');
-  if (meta) meta.textContent = `Showing ${rows.length} of ${totalInState}`;
-  const clearBtn = $('btnClearFilters');
-  if (clearBtn) {
-    clearBtn.hidden = !($('searchInput').value.trim() || $('listFilter').value || $('onlySkills').checked);
-  }
+  const membership = buildListMembershipMap();
+  $('resultsMeta').textContent = `${rows.length} repo(s)`;
+  $('btnClearFilters').hidden = !($('searchInput').value.trim() || SKILL_FILTER !== 'all');
 
   const tbody = $('starsBody');
   tbody.innerHTML = '';
@@ -301,50 +342,52 @@ function renderStars() {
     const tr = document.createElement('tr');
     const selected = SELECTED.has(name);
     if (selected) tr.classList.add('is-selected');
+    const due = isUpdateDue(e);
+    const lists = getRepoLists(name, e, membership);
 
+    const starChip = e.stargazerCount ? `<span class="chip">★ ${escapeHtml(formatStars(e.stargazerCount))}</span>` : '';
+    const langChip = e.language ? `<span class="chip">${escapeHtml(e.language)}</span>` : '';
+    const starredRel = formatRelativeDate(e.starredAt);
+    const updatedRel = formatRelativeDate(e.pushedAt);
+    const markers = (e.detectedKinds || []).slice(0, 3).map((m) => `<span class="badge ref">${escapeHtml(m)}</span>`).join('');
+    const listChips = lists.slice(0, 2).map((ln) => `<span class="badge neutral">${escapeHtml(ln)}</span>`).join('');
+    const extraLists = lists.length > 2 ? `<span class="badge neutral">+${lists.length - 2}</span>` : '';
+    const notStarredHtml = !isStarred(e)
+      ? `<span class="badge warn">Not starred</span> <button type="button" class="btn tiny star-one" data-repo="${escapeHtml(name)}">★ Star</button>`
+      : '';
+    const updateBadge = due ? `<span class="badge warn">Update due</span>` : '';
     const inAgyBadge = e.installedInAgy
       ? `<span class="badge ok">${escapeHtml(e.installedInAgy)}</span>`
       : `<span class="badge neutral">Not installed</span>`;
-    const updateBadge = isUpdateDue(e) ? `<span class="badge warn">Update available</span>` : '';
-    const notStarredBadge = !isStarred(e)
-      ? `<span class="badge warn">Not starred</span> <button type="button" class="btn tiny star-one" data-repo="${escapeHtml(name)}">★ Star</button>`
-      : '';
-    const markers = (e.detectedKinds || []).map((m) => `<span class="badge ref">${escapeHtml(m)}</span>`).join('');
-    const rel = formatRelativeDate(e.pushedAt);
-    const relHtml = rel ? `<span class="meta-date">Updated ${escapeHtml(rel)}</span>` : '';
-    const listOpts = buildListOptionsHtml({ autoValue: '', autoLabel: 'Auto (by status)', selected: e.customList || '' });
 
-    const due = isUpdateDue(e);
-    const btnLabel = !e.installedInAgy ? 'Install' : (due ? 'Update' : 'Reinstall');
-    const btnClass = (!e.installedInAgy || due) ? 'primary' : '';
-    const btnTitle = (!e.installedInAgy || due) ? '' : 'Already up to date — click to reinstall';
+    const primaryLabel = !e.installedInAgy ? 'Install' : (due ? 'Update' : 'Reinstall');
+    const primaryClass = (!e.installedInAgy || due) ? 'primary' : '';
+    const uninstallBtn = e.installedInAgy
+      ? `<button type="button" class="btn small danger uninstall-one" data-repo="${escapeHtml(name)}" title="Uninstall from Antigravity">✕</button>`
+      : '';
 
     tr.innerHTML = `
       <td class="col-check"><input type="checkbox" class="row-check" data-repo="${escapeHtml(name)}" ${selected ? 'checked' : ''} aria-label="Select ${escapeHtml(name)}" /></td>
       <td>
         <div class="repo-head">
-          <a class="repo-link" href="${escapeHtml(e.htmlUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(name)}</a>
+          <button type="button" class="repo-btn preview-one" data-repo="${escapeHtml(name)}">${escapeHtml(name)}</button>
           ${updateBadge}
-          ${notStarredBadge}
+          ${notStarredHtml}
         </div>
         <div class="repo-desc">${escapeHtml(e.description || 'No description')}</div>
-        <div class="marker-row">${markers}${relHtml}</div>
+        <div class="meta-row">
+          ${starChip}${langChip}${markers}${listChips}${extraLists}
+          ${starredRel ? `<span>Starred ${escapeHtml(starredRel)}</span>` : ''}
+          ${updatedRel ? `<span>Updated ${escapeHtml(updatedRel)}</span>` : ''}
+        </div>
       </td>
       <td>${inAgyBadge}</td>
-      <td>
-        <select class="decision-sel" data-repo="${escapeHtml(name)}" aria-label="Decision for ${escapeHtml(name)}">
-          <option value="pending" ${e.decision === 'pending' ? 'selected' : ''}>Inbox</option>
-          <option value="approved" ${e.decision === 'approved' ? 'selected' : ''}>Approved</option>
-          <option value="skipped" ${e.decision === 'skipped' ? 'selected' : ''}>Skipped</option>
-          <option value="reference" ${e.decision === 'reference' ? 'selected' : ''}>Reference</option>
-        </select>
-      </td>
-      <td>
-        <select class="list-sel" data-repo="${escapeHtml(name)}" aria-label="GitHub list for ${escapeHtml(name)}">${listOpts}</select>
-        <div class="repo-desc">${e.customList ? 'Pinned' : `Auto: ${escapeHtml(effectiveList(e))}`}</div>
-      </td>
-      <td>
-        <button type="button" class="btn small ${btnClass} install-one" data-repo="${escapeHtml(name)}" title="${escapeHtml(btnTitle)}">${btnLabel}</button>
+      <td class="col-actions">
+        <div class="row-actions">
+          <button type="button" class="btn small ${primaryClass} install-one" data-repo="${escapeHtml(name)}">${primaryLabel}</button>
+          <button type="button" class="btn small preview-one" data-repo="${escapeHtml(name)}">Preview</button>
+          ${uninstallBtn}
+        </div>
       </td>`;
     tbody.appendChild(tr);
   }
@@ -357,38 +400,21 @@ function renderStars() {
       renderBulkBar();
     });
   }
-  for (const sel of tbody.querySelectorAll('.decision-sel')) {
-    sel.addEventListener('change', (ev) => withBusy(sel, async () => {
-      await api('/api/repos/update', 'POST', { repos: [sel.dataset.repo], decision: ev.target.value, syncLists: true });
-      toast(`Updated ${sel.dataset.repo}`);
-    }));
-  }
-  for (const sel of tbody.querySelectorAll('.list-sel')) {
-    sel.addEventListener('change', (ev) => withBusy(sel, async () => {
-      await api('/api/repos/update', 'POST', { repos: [sel.dataset.repo], customList: ev.target.value, syncLists: true });
-      toast(`List updated for ${sel.dataset.repo}`);
-    }));
+  for (const btn of tbody.querySelectorAll('.preview-one')) {
+    btn.addEventListener('click', () => openPreview(btn.dataset.repo));
   }
   for (const btn of tbody.querySelectorAll('.install-one')) {
-    btn.addEventListener('click', () => withBusy(btn, async () => {
-      const orig = btn.textContent;
-      btn.textContent = orig === 'Install' ? 'Installing…' : 'Updating…';
-      try {
-        toast(`${orig === 'Install' ? 'Installing' : 'Updating'} ${btn.dataset.repo}…`);
-        const r = await api('/api/repos/install', 'POST', { repos: [btn.dataset.repo] });
-        if (r.failed && r.failed.length > 0) {
-          $('logDrawer').open = true;
-          toast(`Failed: ${btn.dataset.repo} — check Activity Log`);
-        } else {
-          toast(`Updated: ${btn.dataset.repo}`);
-        }
-      } catch (err) {
-        $('logDrawer').open = true;
-        throw err;
-      } finally {
-        btn.textContent = orig;
-      }
-    }));
+    btn.addEventListener('click', () => runInstallOne(btn.dataset.repo, btn));
+  }
+  for (const btn of tbody.querySelectorAll('.uninstall-one')) {
+    btn.addEventListener('click', () => {
+      const repo = btn.dataset.repo;
+      if (!confirm(`Uninstall "${repo}" from Antigravity? It will stay starred on GitHub.`)) return;
+      withBusy(btn, async () => {
+        await api('/api/repos/uninstall', 'POST', { repo });
+        toast(`Uninstalled ${repo}`);
+      });
+    });
   }
   for (const btn of tbody.querySelectorAll('.star-one')) {
     btn.addEventListener('click', () => withBusy(btn, async () => {
@@ -405,81 +431,90 @@ function renderBulkBar() {
   $('bulkCount').textContent = `${SELECTED.size} selected`;
 }
 
-function jumpToList(listName) {
-  ACTIVE_STATUS = 'all';
-  $('onlySkills').checked = false;
-  switchTab('stars');
-  renderFiltersAndDropdowns();
-  $('listFilter').value = listName;
-  renderStars();
+async function runInstallOne(repo, btn) {
+  const orig = btn ? btn.textContent : 'Install';
+  if (btn) btn.textContent = orig === 'Install' ? 'Installing…' : 'Updating…';
+  return withBusy(btn, async () => {
+    try {
+      toast(`${orig === 'Install' ? 'Installing' : 'Updating'} ${repo}…`);
+      const r = await api('/api/repos/install', 'POST', { repos: [repo] });
+      if (r.failed && r.failed.length > 0) {
+        $('logDrawer').open = true;
+        toast(`Failed: ${repo} — check Activity Log`);
+      } else {
+        toast(`Done: ${repo}`);
+      }
+    } catch (err) {
+      $('logDrawer').open = true;
+      throw err;
+    } finally {
+      if (btn) btn.textContent = orig;
+    }
+  });
 }
 
-function renderListsTab() {
-  const grid = $('listsGrid');
-  const lists = DATA.githubLists?.lists || [];
-  if (!lists.length) {
-    grid.innerHTML = `<div class="card"><h3>No GitHub Star Lists yet</h3><p class="muted">Click <strong>Sync All Lists to GitHub</strong> to create the 4 managed lists automatically.</p></div>`;
-    return;
-  }
-  grid.innerHTML = lists.map((l) => `
-    <div class="card list-card" data-list-name="${escapeHtml(l.name)}">
-      <h3><span>${escapeHtml(l.name)}</span><span class="badge ${l.isManaged ? 'ok' : 'ref'}">${l.isManaged ? 'Managed' : 'Custom'}</span></h3>
-      <p class="muted">${escapeHtml(l.description || 'No description')}</p>
-      <div><strong>${l.items.length}</strong> repo(s) ${l.isPrivate ? '· Private' : '· Public'}</div>
-      <div class="card-actions">
-        <button type="button" class="btn small list-view" data-list-name="${escapeHtml(l.name)}">View repos →</button>
-        <span class="spacer"></span>
-        ${l.isManaged ? '' : `<button type="button" class="btn small list-edit" data-list-id="${escapeHtml(l.id)}">Edit</button><button type="button" class="btn small danger list-del" data-list-id="${escapeHtml(l.id)}" data-list-name="${escapeHtml(l.name)}">Delete</button>`}
-      </div>
-    </div>
-  `).join('');
-
-  for (const card of grid.querySelectorAll('.list-card')) {
-    card.addEventListener('click', (ev) => {
-      if (ev.target.closest('button')) return;
-      jumpToList(card.dataset.listName);
-    });
-  }
-  for (const btn of grid.querySelectorAll('.list-view')) {
-    btn.addEventListener('click', () => jumpToList(btn.dataset.listName));
-  }
-  for (const btn of grid.querySelectorAll('.list-edit')) {
-    btn.addEventListener('click', () => {
-      const target = lists.find((x) => x.id === btn.dataset.listId);
-      if (!target) return;
-      $('editListId').value = target.id;
-      $('editListOldName').value = target.name;
-      $('editListName').value = target.name;
-      $('editListDesc').value = target.description || '';
-      $('editListPrivate').checked = Boolean(target.isPrivate);
-      $('editListDialog').showModal();
-    });
-  }
-  for (const btn of grid.querySelectorAll('.list-del')) {
-    btn.addEventListener('click', () => {
-      const lName = btn.dataset.listName;
-      if (!confirm(`Delete GitHub Star List "${lName}"? Your starred repos will remain starred.`)) return;
-      withBusy(btn, async () => {
-        await api('/api/lists/delete', 'POST', { listId: btn.dataset.listId, name: lName });
-        toast(`Deleted list "${lName}"`);
-      });
-    });
+async function openPreview(repo) {
+  PREVIEW_REPO = repo;
+  const e = DATA?.state?.repos?.[repo] || {};
+  $('previewTitle').textContent = repo;
+  $('previewMeta').textContent = 'Loading SKILL.md / README.md…';
+  $('previewGitHubLink').href = e.htmlUrl || `https://github.com/${repo}`;
+  const due = isUpdateDue(e);
+  $('previewInstallBtn').textContent = !e.installedInAgy ? 'Install' : (due ? 'Update' : 'Reinstall');
+  $('previewBody').innerHTML = '<p class="muted">Loading preview…</p>';
+  $('previewDialog').showModal();
+  try {
+    const r = await api(`/api/repos/preview?repo=${encodeURIComponent(repo)}`);
+    $('previewMeta').textContent = `${r.file}${r.cached ? ' (cached)' : ''}`;
+    $('previewBody').innerHTML = renderSafeMarkdown(r.content);
+  } catch (err) {
+    $('previewMeta').textContent = 'Preview unavailable';
+    $('previewBody').innerHTML = `<p class="muted">${escapeHtml(err.message)}</p>`;
   }
 }
 
 function renderPluginsTab() {
-  const { core, bundles, plugins } = DATA.pluginsData;
+  const { core, bundles, customBundles = {}, plugins } = DATA.pluginsData;
   const byName = new Map(plugins.map((p) => [p.name, p]));
-  const groups = [['core (Always On)', core, true], ...Object.entries(bundles).map(([k, arr]) => [k, arr, false])];
-  $('bundlesGrid').innerHTML = groups.map(([bName, pNames, isCore]) => {
-    const items = pNames.map((n) => {
+  const q = $('pluginSearch').value.trim().toLowerCase();
+  const enabledOnly = $('pluginEnabledOnly').checked;
+
+  const grouped = [
+    { name: 'core (Always On)', list: core, kind: 'core' },
+    ...Object.entries(customBundles).map(([k, arr]) => ({ name: k, list: arr, kind: 'custom' })),
+    ...Object.entries(bundles).map(([k, arr]) => ({ name: k, list: arr, kind: 'builtin' })),
+  ];
+  const assigned = new Set(grouped.flatMap((g) => g.list));
+  const others = plugins.map((p) => p.name).filter((n) => !assigned.has(n));
+  if (others.length) grouped.push({ name: 'other (Unbundled)', list: others, kind: 'other' });
+
+  const html = [];
+  for (const g of grouped) {
+    const visible = g.list.filter((n) => {
+      const p = byName.get(n);
+      if (enabledOnly && !p?.enabled) return false;
+      if (q && !g.name.toLowerCase().includes(q) && !n.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    if (!visible.length) continue;
+    const badgeCls = g.kind === 'core' ? 'ok' : (g.kind === 'custom' ? 'ref' : 'neutral');
+    const badgeTxt = g.kind === 'custom' ? `Custom · ${visible.length}` : `${visible.length} plugin(s)`;
+    const buttons = g.kind === 'core' || g.kind === 'other'
+      ? ''
+      : `<div class="row-gap">
+           <button type="button" class="btn small bundle-btn" data-bundle="${escapeHtml(g.name)}" data-enable="1">Enable All</button>
+           <button type="button" class="btn small bundle-btn" data-bundle="${escapeHtml(g.name)}" data-enable="0">Disable All</button>
+           ${g.kind === 'custom' ? `<button type="button" class="btn small bundle-edit" data-bundle="${escapeHtml(g.name)}">Edit</button><button type="button" class="btn small danger bundle-del" data-bundle="${escapeHtml(g.name)}">Delete</button>` : ''}
+         </div>`;
+    const items = visible.map((n) => {
       const p = byName.get(n);
       const checked = p?.enabled ? 'checked' : '';
       return `<div class="plugin-item"><span>${escapeHtml(n)} ${p?.version ? `<span class="muted">v${escapeHtml(p.version)}</span>` : ''}</span><input type="checkbox" class="plug-toggle" data-plugin="${escapeHtml(n)}" ${checked} ${p ? '' : 'disabled'} aria-label="Toggle ${escapeHtml(n)}" /></div>`;
     }).join('');
-    const buttons = isCore ? '' : `<div class="row-gap"><button type="button" class="btn small bundle-btn" data-bundle="${escapeHtml(bName)}" data-enable="1">Enable All</button><button type="button" class="btn small bundle-btn" data-bundle="${escapeHtml(bName)}" data-enable="0">Disable All</button></div>`;
-    return `<div class="card"><h3><span>${escapeHtml(bName)}</span><span class="badge ${isCore ? 'ok' : 'neutral'}">${pNames.length} plugin(s)</span></h3>${buttons}<div class="plugin-list">${items}</div></div>`;
-  }).join('');
+    html.push(`<div class="card"><h3><span>${escapeHtml(g.name)}</span><span class="badge ${badgeCls}">${badgeTxt}</span></h3>${buttons}<div class="plugin-list">${items}</div></div>`);
+  }
+  $('bundlesGrid').innerHTML = html.join('') || '<p class="empty">No matching plugins found.</p>';
+
   for (const cb of $('bundlesGrid').querySelectorAll('.plug-toggle')) {
     cb.addEventListener('change', () => withBusy(cb, async () => {
       await api('/api/plugins/toggle', 'POST', { plugin: cb.dataset.plugin, enable: cb.checked });
@@ -492,6 +527,41 @@ function renderPluginsTab() {
       toast(`${b.dataset.enable === '1' ? 'Enabled' : 'Disabled'} bundle ${b.dataset.bundle}`);
     }));
   }
+  for (const b of $('bundlesGrid').querySelectorAll('.bundle-edit')) {
+    b.addEventListener('click', () => openBundleDialog(b.dataset.bundle));
+  }
+  for (const b of $('bundlesGrid').querySelectorAll('.bundle-del')) {
+    b.addEventListener('click', () => {
+      const bName = b.dataset.bundle;
+      if (!confirm(`Delete custom bundle "${bName}"? Plugins stay installed.`)) return;
+      withBusy(b, async () => {
+        await api('/api/bundles/delete', 'POST', { name: bName });
+        toast(`Deleted bundle "${bName}"`);
+      });
+    });
+  }
+}
+
+function renderBundlePluginPicker() {
+  const q = $('bundlePluginSearch').value.trim().toLowerCase();
+  const plugins = DATA?.pluginsData?.plugins || [];
+  const filtered = plugins.filter((p) => !q || p.name.toLowerCase().includes(q));
+  $('bundlePluginPicker').innerHTML = filtered.map((p) =>
+    `<label><input type="checkbox" class="bp-check" value="${escapeHtml(p.name)}" ${BUNDLE_SELECTED.has(p.name) ? 'checked' : ''} /><span>${escapeHtml(p.name)}</span></label>`
+  ).join('') || '<p class="muted">No matching plugins.</p>';
+  for (const cb of $('bundlePluginPicker').querySelectorAll('.bp-check')) {
+    cb.addEventListener('change', () => { if (cb.checked) BUNDLE_SELECTED.add(cb.value); else BUNDLE_SELECTED.delete(cb.value); });
+  }
+}
+
+function openBundleDialog(existingName = '') {
+  const custom = DATA?.pluginsData?.customBundles || {};
+  $('bundleDialogTitle').textContent = existingName ? `Edit Bundle: ${existingName}` : 'New Custom Bundle';
+  $('bundleNameInput').value = existingName;
+  $('bundlePluginSearch').value = '';
+  BUNDLE_SELECTED = new Set(existingName && custom[existingName] ? custom[existingName] : []);
+  renderBundlePluginPicker();
+  $('bundleDialog').showModal();
 }
 
 function renderSettingsTab() {
@@ -505,20 +575,8 @@ function renderSettingsTab() {
 
 function renderAll() {
   if (!DATA) return;
-  if (!INITIALIZED) {
-    INITIALIZED = true;
-    const inboxCount = Object.values(DATA.state.repos || {}).filter((e) => e.decision === 'pending' && isSkillRepo(e)).length;
-    if (inboxCount === 0) {
-      ACTIVE_STATUS = 'approved';
-      $('onlySkills').checked = false;
-    } else {
-      ACTIVE_STATUS = 'inbox';
-      $('onlySkills').checked = true;
-    }
-  }
-  renderFiltersAndDropdowns();
+  renderSidebarAndHeader();
   renderStars();
-  renderListsTab();
   renderPluginsTab();
   renderSettingsTab();
 }
@@ -530,25 +588,23 @@ function switchTab(name) {
     b.classList.toggle('active', active);
     b.setAttribute('aria-selected', String(active));
   }
-  for (const id of ['stars', 'lists', 'plugins', 'settings']) $(`tab-${id}`).hidden = id !== name;
+  for (const id of ['stars', 'plugins', 'settings']) $(`tab-${id}`).hidden = id !== name;
 }
 
 for (const b of document.querySelectorAll('.tab')) b.addEventListener('click', () => switchTab(b.dataset.tab));
+for (const b of document.querySelectorAll('.seg-btn')) {
+  b.addEventListener('click', () => {
+    SKILL_FILTER = b.dataset.skillFilter;
+    for (const x of document.querySelectorAll('.seg-btn')) x.classList.toggle('active', x === b);
+    renderStars();
+  });
+}
 $('searchInput').addEventListener('input', renderStars);
-$('listFilter').addEventListener('change', () => {
-  if ($('listFilter').value) {
-    ACTIVE_STATUS = 'all';
-    $('onlySkills').checked = false;
-    renderFiltersAndDropdowns();
-  }
-  renderStars();
-});
 $('sortSelect').addEventListener('change', renderStars);
-$('onlySkills').addEventListener('change', renderStars);
 $('btnClearFilters').addEventListener('click', () => {
   $('searchInput').value = '';
-  $('listFilter').value = '';
-  $('onlySkills').checked = false;
+  SKILL_FILTER = 'all';
+  for (const x of document.querySelectorAll('.seg-btn')) x.classList.toggle('active', x.dataset.skillFilter === 'all');
   renderStars();
 });
 $('selectVisible').addEventListener('change', (ev) => {
@@ -558,53 +614,49 @@ $('selectVisible').addEventListener('change', (ev) => {
 $('bulkClear').addEventListener('click', () => { SELECTED.clear(); $('selectVisible').checked = false; renderStars(); });
 $('bulkInstall').addEventListener('click', () => withBusy($('bulkInstall'), async () => {
   const repos = [...SELECTED];
-  toast(`Installing ${repos.length} repo(s)…`);
-  await api('/api/repos/install', 'POST', { repos });
+  toast(`Installing/updating ${repos.length} repo(s)…`);
+  const r = await api('/api/repos/install', 'POST', { repos });
   SELECTED.clear();
-  toast('Install finished.');
+  if (r.failed && r.failed.length > 0) {
+    $('logDrawer').open = true;
+    toast(`Done: ${r.installed?.length || 0} ok, ${r.failed.length} failed`);
+  } else {
+    toast(`Finished: ${r.installed?.length || 0} repo(s).`);
+  }
 }));
 $('bulkListSelect').addEventListener('change', (ev) => {
-  if (!ev.target.value) return;
-  const customList = ev.target.value === '__AUTO__' ? '' : ev.target.value;
+  const listName = ev.target.value;
+  if (!listName) return;
   withBusy(ev.target, async () => {
-    await api('/api/repos/update', 'POST', { repos: [...SELECTED], customList, syncLists: true });
-    toast('Updated GitHub list assignment.');
+    await api('/api/repos/set-lists', 'POST', { repos: [...SELECTED], listName, action: 'add' });
     ev.target.value = '';
+    toast(`Added selected to "${listName}".`);
   });
 });
-for (const b of document.querySelectorAll('[data-bulk-decision]')) {
-  b.addEventListener('click', () => withBusy(b, async () => {
-    await api('/api/repos/update', 'POST', { repos: [...SELECTED], decision: b.dataset.bulkDecision, syncLists: true });
-    SELECTED.clear();
-    toast(`Updated selected to ${b.dataset.bulkDecision}.`);
-  }));
-}
 
 $('btnScan').addEventListener('click', () => withBusy($('btnScan'), async () => {
-  toast('Scanning GitHub stars…');
+  toast('Scanning GitHub stars (read-only)…');
   await api('/api/scan', 'POST', {});
-  toast('Scan & Star Lists sync complete.');
+  toast('Scan complete.');
 }));
-$('btnSyncUpdates').addEventListener('click', () => withBusy($('btnSyncUpdates'), async () => {
-  toast('Syncing approved updates…');
+$('btnUpdateAll').addEventListener('click', () => withBusy($('btnUpdateAll'), async () => {
+  toast('Updating all due plugins & skills…');
   const r = await api('/api/sync', 'POST', { dryRun: false });
   if (r.failed && r.failed.length > 0) {
     $('logDrawer').open = true;
-    toast(`Sync finished: ${r.updated?.length || 0} updated, ${r.failed.length} failed — check Activity Log`);
+    toast(`Updated ${r.updated?.length || 0}, failed ${r.failed.length} — check Activity Log`);
   } else {
-    toast(`Sync complete: ${r.updated?.length || 0} updated.`);
+    toast(`Updated ${r.updated?.length || 0} repo(s).`);
   }
 }));
-for (const id of ['btnSyncLists', 'btnSyncListsTab']) {
-  $(id).addEventListener('click', () => withBusy($(id), async () => {
-    await api('/api/lists/sync', 'POST', { dryRun: false });
-    toast('GitHub Star Lists synced.');
-  }));
-}
 $('btnResetCore').addEventListener('click', () => withBusy($('btnResetCore'), async () => {
   await api('/api/plugins/toggle', 'POST', { resetCore: true });
   toast('Reset to Core plugins.');
 }));
+$('pluginSearch').addEventListener('input', renderPluginsTab);
+$('pluginEnabledOnly').addEventListener('change', renderPluginsTab);
+$('btnNewBundle').addEventListener('click', () => openBundleDialog(''));
+$('bundlePluginSearch').addEventListener('input', renderBundlePluginPicker);
 $('btnLoadChats').addEventListener('click', () => withBusy($('btnLoadChats'), async () => {
   const r = await api('/api/conversations');
   $('chatsOutput').hidden = false;
@@ -619,6 +671,11 @@ $('btnSaveSettings').addEventListener('click', () => withBusy($('btnSaveSettings
   });
   toast('Settings saved.');
 }));
+$('btnRefreshAll').addEventListener('click', () => withBusy($('btnRefreshAll'), async () => {
+  DATA = await api('/api/bootstrap?refresh=1');
+  renderAll();
+  toast('Refreshed all data.');
+}));
 $('btnQuit').addEventListener('click', async () => {
   try { await api('/api/shutdown', 'POST', {}); } catch {}
   document.body.innerHTML = '<main style="text-align:center;padding:80px"><h1>AgyStars closed</h1><p class="muted">You can close this browser tab now.</p></main>';
@@ -627,8 +684,43 @@ $('btnQuit').addEventListener('click', async () => {
 const addDlg = $('addRepoDialog');
 const listDlg = $('newListDialog');
 const editListDlg = $('editListDialog');
+const autoGroupDlg = $('autoGroupDialog');
+const bundleDlg = $('bundleDialog');
+const previewDlg = $('previewDialog');
+
 $('btnOpenAdd').addEventListener('click', () => addDlg.showModal());
 $('btnNewList').addEventListener('click', () => listDlg.showModal());
+$('btnOpenAutoGroup').addEventListener('click', () => {
+  $('autoGroupPreviewBox').hidden = true;
+  autoGroupDlg.showModal();
+});
+$('btnAutoGroupCancel').addEventListener('click', () => autoGroupDlg.close());
+$('previewCloseBtn').addEventListener('click', () => previewDlg.close());
+$('previewInstallBtn').addEventListener('click', () => {
+  if (PREVIEW_REPO) runInstallOne(PREVIEW_REPO, $('previewInstallBtn'));
+});
+
+function selectedAutoGroupMode() {
+  return document.querySelector('input[name="autoGroupMode"]:checked')?.value || 'unlisted';
+}
+$('btnAutoGroupPreview').addEventListener('click', () => withBusy($('btnAutoGroupPreview'), async () => {
+  const mode = selectedAutoGroupMode();
+  const r = await api('/api/lists/autogroup', 'POST', { mode, dryRun: true });
+  const lines = [`Mode: ${mode} | Planned moves: ${r.totalMoves}`];
+  for (const [k, v] of Object.entries(r.summary || {})) lines.push(`  • ${k}: ${v}`);
+  if (r.preview && r.preview.length) {
+    lines.push('', ...r.preview.slice(0, 15).map((p) => `  ${p.repo} -> ${p.targetList}`));
+    if (r.totalMoves > 15) lines.push(`  …and ${r.totalMoves - 15} more`);
+  }
+  $('autoGroupPreviewBox').textContent = lines.join('\n');
+  $('autoGroupPreviewBox').hidden = false;
+}));
+$('btnAutoGroupApply').addEventListener('click', () => withBusy($('btnAutoGroupApply'), async () => {
+  const mode = selectedAutoGroupMode();
+  const r = await api('/api/lists/autogroup', 'POST', { mode, dryRun: false });
+  autoGroupDlg.close();
+  toast(`Auto-grouped ${r.moved || 0} repo(s).`);
+}));
 
 addDlg.addEventListener('close', () => {
   const val = addDlg.returnValue;
@@ -682,7 +774,21 @@ editListDlg.addEventListener('close', () => {
       description: $('editListDesc').value.trim(),
       isPrivate: $('editListPrivate').checked,
     });
+    if (ACTIVE_VIEW.type === 'list' && ACTIVE_VIEW.name === oldName) ACTIVE_VIEW.name = name;
     toast(`Updated list "${name}"`);
+  });
+});
+
+bundleDlg.addEventListener('close', () => {
+  const val = bundleDlg.returnValue;
+  bundleDlg.returnValue = '';
+  if (val !== 'save') return;
+  const name = $('bundleNameInput').value.trim();
+  const plugins = [...BUNDLE_SELECTED];
+  if (!name || !plugins.length) return;
+  withBusy($('btnNewBundle'), async () => {
+    await api('/api/bundles/save', 'POST', { name, plugins });
+    toast(`Saved bundle "${name}"`);
   });
 });
 
@@ -711,4 +817,4 @@ if (!('closedBy' in HTMLDialogElement.prototype)) {
   }
 }
 
-api('/api/bootstrap').then((d) => { DATA = d; renderAll(); addLogs(['Connected to AgyStars local dashboard.']); }).catch((err) => toast(`Failed to load: ${err.message}`));
+api('/api/bootstrap').then((d) => { DATA = d; renderAll(); addLogs(['Connected to AgyStars v2 dashboard.']); }).catch((err) => toast(`Failed to load: ${err.message}`));

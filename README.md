@@ -39,11 +39,10 @@ flowchart LR
    .\install.ps1
    ```
 2. **Double-click `AgyStars.bat`** (inside `%USERPROFILE%\.gemini\config\agy-stars\AgyStars.bat` or this repo folder) — or run `agy-stars ui` anytime.
-3. Your browser opens the local **AgyStars** dashboard (`http://127.0.0.1:47291`, zero external dependencies, light/dark adaptive) with 4 tabs:
-   - **Stars & Skills:** Scan GitHub stars, filter by status (`Skills Inbox`, `Approved & Installed`, `Skipped`, `Reference`, `All Stars`) or GitHub List, search, tick checkboxes, bulk install/approve/skip/move, **+ Add Repo** (star + assign list + install immediately), and per-row **Install / Update**.
-   - **GitHub Lists:** View counts for all managed and custom GitHub Star Lists, click **+ New GitHub List**, or click **Sync All Lists to GitHub**.
-   - **Antigravity Plugins:** 1-click **Reset to Core**, enable/disable entire bundles, or toggle individual plugins.
-   - **Settings & Schedule:** Load & bind your dedicated Antigravity chat, set your guide repo path, toggle the daily background sync schedule, and **Quit App**.
+3. Your browser opens the local **AgyStars v2** dashboard (`http://127.0.0.1:47291`, zero external dependencies, light/dark adaptive, smart in-memory caching) with 3 focused tabs:
+   - **Stars & Lists:** Read-only **Scan Stars** pulls your exact GitHub stars, real **GitHub Star Lists**, star counts (`★`), languages, and when you starred each repo — **without modifying your lists**. Click any list in the left sidebar (`All GitHub Stars`, `Unlisted`, `Installed in Antigravity`, `Updates Due`, or any real GitHub list), filter by **`All | AI Skills | Non-Skills`**, sort by **Recently starred**, **Oldest starred**, **Most stars (★)**, **Recently updated**, or **Name (A–Z)**, **Preview** `SKILL.md` / `README.md` inline, **Install / Update / Uninstall**, or click **Auto-Group…** (preview + apply) only when you want to auto-organize stars.
+   - **Antigravity Plugins:** Search plugins, filter **Enabled only**, create/edit/delete **Custom Bundles**, enable/disable entire bundles in one click, or **Reset to Core**.
+   - **Settings & Schedule:** Load & bind your dedicated Antigravity chat, set your guide repo path, toggle the daily background sync schedule, **Refresh Data**, and **Quit App**.
 
 *(CLI mode is still included below for power users and scheduled tasks.)*
 
