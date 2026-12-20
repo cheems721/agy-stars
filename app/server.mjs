@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import {
   REPO_RE, PROMPT_PREFIX, CORE_PLUGINS, KEEP_EXCLUDES, MANAGED_LISTS,
+  normalizeIsoUtc, isUpdateDue,
   readState, saveState, findKeyCI, inferMethod, getInstalledIndex, resolveInstalledStatus,
   scanStars, fetchGitHubLists, createGitHubList, updateGitHubList, deleteGitHubList, setRepoStarred, syncGitHubLists, ghRest,
   installRepo, resetToCore, ensureSkillsJson, getPluginsAndBundles, togglePlugins,
@@ -223,6 +224,7 @@ const server = http.createServer(async (req, res) => {
         const repos = Array.isArray(body.repos) ? body.repos : [];
         const logs = [];
         const installed = [];
+        const failed = [];
         for (const rName of repos) {
           const key = findKeyCI(state.repos, rName);
           if (!key) continue;
@@ -231,8 +233,13 @@ const server = http.createServer(async (req, res) => {
           e.autoSync = true;
           if (e.installMethod === 'reference') e.installMethod = 'agy-plugin';
           const ir = await installRepo(key, e);
-          logs.push(`${key}: ${ir.ok ? 'Installed OK' : 'FAILED'} ${ir.log ? '- ' + ir.log : ''}`);
-          if (ir.ok) { e.lastSyncedPushedAt = e.pushedAt; installed.push(key); }
+          logs.push(`${key}: ${ir.ok ? 'Updated/Installed OK' : 'FAILED'} ${ir.log ? '- ' + ir.log : ''}`);
+          if (ir.ok) {
+            e.lastSyncedPushedAt = normalizeIsoUtc(e.pushedAt) || new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+            installed.push(key);
+          } else {
+            failed.push({ repo: key, error: ir.log || 'Install failed' });
+          }
         }
         if (installed.length > 0) {
           logs.push(await resetToCore());
@@ -244,29 +251,45 @@ const server = http.createServer(async (req, res) => {
         saveState(state);
         const lr = await syncGitHubLists(state, { dryRun: false });
         logs.push(...(lr.logs || []));
-        return sendJson(res, 200, { ok: true, installed, logs, bootstrap: await buildBootstrap() });
+        if (installed.length === 0 && failed.length > 0) {
+          return sendJson(res, 502, {
+            ok: false,
+            error: failed.map((f) => `${f.repo}: ${f.error}`).join('; '),
+            installed,
+            failed,
+            logs,
+            bootstrap: await buildBootstrap(),
+          });
+        }
+        return sendJson(res, 200, { ok: true, installed, failed, logs, bootstrap: await buildBootstrap() });
       }
       if (p === '/api/sync') {
         const dryRun = Boolean(body.dryRun);
         const force = Boolean(body.force);
         const logs = [];
         const updated = [];
+        const failed = [];
         let pendingCount = 0;
         for (const [k, e] of Object.entries(state.repos)) {
           if (e.decision === 'pending') pendingCount++;
           if (!e.autoSync || e.installMethod === 'reference') continue;
-          const due = force || (e.pushedAt && e.pushedAt !== e.lastSyncedPushedAt) || (!e.seeded && !e.lastSyncedPushedAt);
+          const due = force || isUpdateDue(e);
           if (!due) continue;
           if (dryRun) {
             logs.push(`[DRY-RUN] Would update ${k} via ${e.installMethod}`);
             updated.push(k);
           } else {
             const ir = await installRepo(k, e);
-            logs.push(`${k}: ${ir.ok ? 'Updated OK' : 'FAILED'}`);
-            if (ir.ok) { e.lastSyncedPushedAt = e.pushedAt; updated.push(k); }
+            logs.push(`${k}: ${ir.ok ? 'Updated OK' : 'FAILED'} ${ir.log ? '- ' + ir.log : ''}`);
+            if (ir.ok) {
+              e.lastSyncedPushedAt = normalizeIsoUtc(e.pushedAt) || new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+              updated.push(k);
+            } else {
+              failed.push({ repo: k, error: ir.log || 'Update failed' });
+            }
           }
         }
-        if (!updated.length) logs.push('All approved autoSync repos are up to date.');
+        if (!updated.length && !failed.length) logs.push('All approved autoSync repos are up to date.');
         if (!dryRun) {
           logs.push(await resetToCore());
           ensureSkillsJson();
@@ -276,14 +299,20 @@ const server = http.createServer(async (req, res) => {
           logs.push(`[DRY-RUN] Would reset to core: ${CORE_PLUGINS.join(', ')}`);
           logs.push(`[DRY-RUN] Would preserve skills.json excludes: ${KEEP_EXCLUDES.join(', ')}`);
         }
-        const prompt = `${PROMPT_PREFIX} agy-stars sync summary: updated=[${updated.length ? updated.join(', ') : 'none'}]; pending=${pendingCount}; guidePath=${state.guidePath}. Review updates and update README.md only if needed.`;
+        const prompt = `${PROMPT_PREFIX} agy-stars sync summary: updated=[${updated.length ? updated.join(', ') : 'none'}]; failed=[${failed.length ? failed.map((f) => f.repo).join(', ') : 'none'}]; pending=${pendingCount}; guidePath=${state.guidePath}. Review updates and update README.md only if needed.`;
         if (!dryRun && updated.length > 0 && state.chatId) {
           const nr = await notifyChat(state.chatId, prompt);
           logs.push(nr.ok ? 'Notified dedicated Antigravity chat.' : `Chat notify: ${nr.log}`);
         } else if (dryRun) {
           logs.push(`[DRY-RUN] Prompt preview: ${prompt}`);
         }
-        return sendJson(res, 200, { ok: true, updated, logs, bootstrap: await buildBootstrap() });
+        return sendJson(res, failed.length > 0 && updated.length === 0 ? 502 : 200, {
+          ok: failed.length === 0 || updated.length > 0,
+          updated,
+          failed,
+          logs,
+          bootstrap: await buildBootstrap(),
+        });
       }
       if (p === '/api/lists/create') {
         const name = String(body.name || '').trim();

@@ -25,7 +25,27 @@ $script:AgyStarsKnownPluginMap = @{
   'upstash/context7'               = 'context7'
 }
 $script:AgyStarsKnownSkillMap = @{
-  'morluto/rea' = 'reverse-engineer-anything'
+  'morluto/rea'         = 'reverse-engineer-anything'
+  'googleworkspace/cli' = 'gws-shared'
+}
+
+function ConvertTo-AgyIsoUtc {
+  param($Value)
+  if ($null -eq $Value) { return $null }
+  if ($Value -is [DateTimeOffset]) { return $Value.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ') }
+  if ($Value -is [DateTime]) {
+    if ($Value.Kind -eq [DateTimeKind]::Unspecified) {
+      return [DateTime]::SpecifyKind($Value, [DateTimeKind]::Utc).ToString('yyyy-MM-ddTHH:mm:ssZ')
+    }
+    return $Value.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+  }
+  $s = ([string]$Value).Trim()
+  if (-not $s) { return $null }
+  $dto = [DateTimeOffset]::MinValue
+  if ([DateTimeOffset]::TryParse($s, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$dto)) {
+    return $dto.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ')
+  }
+  return $null
 }
 
 function New-AgyStarsEntry {
@@ -137,8 +157,8 @@ function Read-AgyStarsState {
         skillName          = $v.skillName
         bundle             = [string]$v.bundle
         detectedKinds      = $kinds
-        pushedAt           = $v.pushedAt
-        lastSyncedPushedAt = $v.lastSyncedPushedAt
+        pushedAt           = (ConvertTo-AgyIsoUtc $v.pushedAt)
+        lastSyncedPushedAt = (ConvertTo-AgyIsoUtc $v.lastSyncedPushedAt)
         seeded             = [bool]$v.seeded
         description        = [string]$v.description
         htmlUrl            = [string]$v.htmlUrl
@@ -392,18 +412,21 @@ function Resolve-AgyInstalledStatus {
     $sk = ([string]$Entry.skillName).ToLowerInvariant()
     if ($Index.SkillNames.ContainsKey($sk)) { return "skill:$($Index.SkillNames[$sk])" }
   }
-  $short = ($Repo -split '/')[-1].ToLowerInvariant()
-  if ($Index.PluginIds.ContainsKey($short)) { return "plugin:$($Index.PluginIds[$short])" }
-  if ($Index.SkillNames.ContainsKey($short)) { return "skill:$($Index.SkillNames[$short])" }
+  $allowShort = ($Entry -and (($Entry.detectedKinds -and @($Entry.detectedKinds).Count -gt 0) -or $Entry.isSkillOrPlugin -or $Entry.decision -eq 'approved'))
+  if ($allowShort) {
+    $short = ($Repo -split '/')[-1].ToLowerInvariant()
+    if ($Index.PluginIds.ContainsKey($short)) { return "plugin:$($Index.PluginIds[$short])" }
+    if ($Index.SkillNames.ContainsKey($short)) { return "skill:$($Index.SkillNames[$short])" }
+  }
   return ''
 }
 
 function Get-AgyTargetListName {
   param($Entry)
   if ($Entry.customList) { return [string]$Entry.customList }
-  if ($Entry.installedInAgy -or $Entry.decision -eq 'approved') { return 'Antigravity - Installed' }
   if ($Entry.decision -eq 'skipped') { return 'Antigravity - Skipped' }
   if ($Entry.decision -eq 'reference') { return 'Antigravity - Reference' }
+  if ($Entry.decision -eq 'approved' -or $Entry.installedInAgy) { return 'Antigravity - Installed' }
   if ($Entry.decision -eq 'pending' -and ($Entry.isSkillOrPlugin -or @($Entry.detectedKinds).Count -gt 0)) {
     return 'Antigravity - Skills Inbox'
   }
@@ -1094,7 +1117,9 @@ function agy-stars {
         $e = $state.repos[$k]
         if ($e.decision -eq 'pending') { $pendingCount++ }
         if ($e.autoSync -eq $true -and $e.installMethod -ne 'reference') {
-          $changed = $Force -or ($e.pushedAt -and $e.pushedAt -ne $e.lastSyncedPushedAt) -or ((-not $e.seeded) -and (-not $e.lastSyncedPushedAt))
+          $pIso = ConvertTo-AgyIsoUtc $e.pushedAt
+          $sIso = ConvertTo-AgyIsoUtc $e.lastSyncedPushedAt
+          $changed = $Force -or ($pIso -and $sIso -and $pIso -gt $sIso) -or ((-not $e.seeded) -and (-not $sIso) -and $pIso)
           if ($changed) { $due += $k }
         }
       }
@@ -1110,7 +1135,7 @@ function agy-stars {
           } else {
             Write-Host "Updating $k via $($e.installMethod)..." -ForegroundColor Cyan
             if (Invoke-AgyStarsInstall -Repo $k -Entry $e -Headers $headers) {
-              $e.lastSyncedPushedAt = $e.pushedAt
+              $e.lastSyncedPushedAt = ConvertTo-AgyIsoUtc $e.pushedAt
               $updated += $k
             }
           }

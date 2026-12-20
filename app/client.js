@@ -21,8 +21,23 @@ function isSkillRepo(e) {
   return Boolean(e.isSkillOrPlugin || (e.detectedKinds || []).length);
 }
 
+function parseUtcSec(val) {
+  if (!val) return 0;
+  const s = String(val).trim();
+  const mUs = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2}):(\d{2})$/);
+  const dt = mUs
+    ? Date.UTC(Number(mUs[3]), Number(mUs[1]) - 1, Number(mUs[2]), Number(mUs[4]), Number(mUs[5]), Number(mUs[6]))
+    : Date.parse(s);
+  return Number.isNaN(dt) ? 0 : Math.floor(dt / 1000);
+}
+
 function isUpdateDue(e) {
-  return Boolean(e.autoSync && e.pushedAt && e.lastSyncedPushedAt && e.pushedAt !== e.lastSyncedPushedAt);
+  if (!e || !e.autoSync || e.installMethod === 'reference') return false;
+  const pSec = parseUtcSec(e.pushedAt);
+  const sSec = parseUtcSec(e.lastSyncedPushedAt);
+  if (pSec && sSec) return pSec > sSec;
+  if (!e.seeded && !sSec && pSec > 0) return true;
+  return false;
 }
 
 function formatRelativeDate(iso) {
@@ -124,17 +139,22 @@ function buildListOptionsHtml({ includePlaceholder = '', autoValue = '', autoLab
 
 function effectiveList(entry) {
   if (entry.customList) return entry.customList;
-  if (entry.installedInAgy || entry.decision === 'approved') return 'Antigravity - Installed';
   if (entry.decision === 'skipped') return 'Antigravity - Skipped';
   if (entry.decision === 'reference') return 'Antigravity - Reference';
+  if (entry.decision === 'approved' || entry.installedInAgy) return 'Antigravity - Installed';
   return isSkillRepo(entry) ? 'Antigravity - Skills Inbox' : 'Antigravity - Reference';
+}
+
+function isApprovedOrInstalled(e) {
+  return e.decision === 'approved' || (Boolean(e.installedInAgy) && e.decision !== 'skipped' && e.decision !== 'reference');
 }
 
 function applyStatusSelection(statusId) {
   ACTIVE_STATUS = statusId;
+  $('listFilter').value = '';
   if (statusId === 'inbox') {
     $('onlySkills').checked = true;
-  } else if (statusId === 'all' || statusId === 'reference' || statusId === 'skipped' || statusId === 'local') {
+  } else if (statusId === 'all' || statusId === 'reference' || statusId === 'skipped' || statusId === 'local' || statusId === 'updates' || statusId === 'approved') {
     $('onlySkills').checked = false;
   }
   renderFiltersAndDropdowns();
@@ -154,7 +174,7 @@ function getFilteredRows() {
     if (ACTIVE_STATUS === 'local' && isStarred(e)) return false;
     if (ACTIVE_STATUS === 'updates' && !isUpdateDue(e)) return false;
     if (ACTIVE_STATUS === 'inbox' && e.decision !== 'pending') return false;
-    if (ACTIVE_STATUS === 'approved' && e.decision !== 'approved' && !e.installedInAgy) return false;
+    if (ACTIVE_STATUS === 'approved' && !isApprovedOrInstalled(e)) return false;
     if (ACTIVE_STATUS === 'skipped' && e.decision !== 'skipped') return false;
     if (ACTIVE_STATUS === 'reference' && e.decision !== 'reference') return false;
     if (onlySkills && !skill && !e.installedInAgy) return false;
@@ -193,7 +213,7 @@ function renderStatsAndCounts() {
     starred: entries.filter((e) => isStarred(e)).length,
     local: entries.filter((e) => !isStarred(e)).length,
     inbox: entries.filter((e) => e.decision === 'pending' && isSkillRepo(e)).length,
-    approved: entries.filter((e) => e.decision === 'approved' || e.installedInAgy).length,
+    approved: entries.filter((e) => isApprovedOrInstalled(e)).length,
     updates: entries.filter((e) => isUpdateDue(e)).length,
     skipped: entries.filter((e) => e.decision === 'skipped').length,
     reference: entries.filter((e) => e.decision === 'reference').length,
@@ -268,6 +288,10 @@ function renderStars() {
   const totalInState = Object.keys(DATA?.state?.repos || {}).length;
   const meta = $('resultsMeta');
   if (meta) meta.textContent = `Showing ${rows.length} of ${totalInState}`;
+  const clearBtn = $('btnClearFilters');
+  if (clearBtn) {
+    clearBtn.hidden = !($('searchInput').value.trim() || $('listFilter').value || $('onlySkills').checked);
+  }
 
   const tbody = $('starsBody');
   tbody.innerHTML = '';
@@ -289,6 +313,11 @@ function renderStars() {
     const rel = formatRelativeDate(e.pushedAt);
     const relHtml = rel ? `<span class="meta-date">Updated ${escapeHtml(rel)}</span>` : '';
     const listOpts = buildListOptionsHtml({ autoValue: '', autoLabel: 'Auto (by status)', selected: e.customList || '' });
+
+    const due = isUpdateDue(e);
+    const btnLabel = !e.installedInAgy ? 'Install' : (due ? 'Update' : 'Reinstall');
+    const btnClass = (!e.installedInAgy || due) ? 'primary' : '';
+    const btnTitle = (!e.installedInAgy || due) ? '' : 'Already up to date — click to reinstall';
 
     tr.innerHTML = `
       <td class="col-check"><input type="checkbox" class="row-check" data-repo="${escapeHtml(name)}" ${selected ? 'checked' : ''} aria-label="Select ${escapeHtml(name)}" /></td>
@@ -315,7 +344,7 @@ function renderStars() {
         <div class="repo-desc">${e.customList ? 'Pinned' : `Auto: ${escapeHtml(effectiveList(e))}`}</div>
       </td>
       <td>
-        <button type="button" class="btn small ${e.installedInAgy ? '' : 'primary'} install-one" data-repo="${escapeHtml(name)}">${e.installedInAgy ? 'Update' : 'Install'}</button>
+        <button type="button" class="btn small ${btnClass} install-one" data-repo="${escapeHtml(name)}" title="${escapeHtml(btnTitle)}">${btnLabel}</button>
       </td>`;
     tbody.appendChild(tr);
   }
@@ -342,9 +371,23 @@ function renderStars() {
   }
   for (const btn of tbody.querySelectorAll('.install-one')) {
     btn.addEventListener('click', () => withBusy(btn, async () => {
-      toast(`Installing ${btn.dataset.repo}…`);
-      await api('/api/repos/install', 'POST', { repos: [btn.dataset.repo] });
-      toast(`Done: ${btn.dataset.repo}`);
+      const orig = btn.textContent;
+      btn.textContent = orig === 'Install' ? 'Installing…' : 'Updating…';
+      try {
+        toast(`${orig === 'Install' ? 'Installing' : 'Updating'} ${btn.dataset.repo}…`);
+        const r = await api('/api/repos/install', 'POST', { repos: [btn.dataset.repo] });
+        if (r.failed && r.failed.length > 0) {
+          $('logDrawer').open = true;
+          toast(`Failed: ${btn.dataset.repo} — check Activity Log`);
+        } else {
+          toast(`Updated: ${btn.dataset.repo}`);
+        }
+      } catch (err) {
+        $('logDrawer').open = true;
+        throw err;
+      } finally {
+        btn.textContent = orig;
+      }
     }));
   }
   for (const btn of tbody.querySelectorAll('.star-one')) {
@@ -492,9 +535,22 @@ function switchTab(name) {
 
 for (const b of document.querySelectorAll('.tab')) b.addEventListener('click', () => switchTab(b.dataset.tab));
 $('searchInput').addEventListener('input', renderStars);
-$('listFilter').addEventListener('change', renderStars);
+$('listFilter').addEventListener('change', () => {
+  if ($('listFilter').value) {
+    ACTIVE_STATUS = 'all';
+    $('onlySkills').checked = false;
+    renderFiltersAndDropdowns();
+  }
+  renderStars();
+});
 $('sortSelect').addEventListener('change', renderStars);
 $('onlySkills').addEventListener('change', renderStars);
+$('btnClearFilters').addEventListener('click', () => {
+  $('searchInput').value = '';
+  $('listFilter').value = '';
+  $('onlySkills').checked = false;
+  renderStars();
+});
 $('selectVisible').addEventListener('change', (ev) => {
   for (const [name] of getFilteredRows()) { if (ev.target.checked) SELECTED.add(name); else SELECTED.delete(name); }
   renderStars();
@@ -531,8 +587,13 @@ $('btnScan').addEventListener('click', () => withBusy($('btnScan'), async () => 
 }));
 $('btnSyncUpdates').addEventListener('click', () => withBusy($('btnSyncUpdates'), async () => {
   toast('Syncing approved updates…');
-  await api('/api/sync', 'POST', { dryRun: false });
-  toast('Sync complete.');
+  const r = await api('/api/sync', 'POST', { dryRun: false });
+  if (r.failed && r.failed.length > 0) {
+    $('logDrawer').open = true;
+    toast(`Sync finished: ${r.updated?.length || 0} updated, ${r.failed.length} failed — check Activity Log`);
+  } else {
+    toast(`Sync complete: ${r.updated?.length || 0} updated.`);
+  }
 }));
 for (const id of ['btnSyncLists', 'btnSyncListsTab']) {
   $(id).addEventListener('click', () => withBusy($(id), async () => {

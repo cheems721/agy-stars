@@ -56,7 +56,33 @@ const KNOWN_PLUGINS = {
   'hkuds/cli-anything': 'cli-anything',
   'upstash/context7': 'context7',
 };
-const KNOWN_SKILLS = { 'morluto/rea': 'reverse-engineer-anything' };
+const KNOWN_SKILLS = {
+  'morluto/rea': 'reverse-engineer-anything',
+  'googleworkspace/cli': 'gws-shared',
+};
+
+export function normalizeIsoUtc(val) {
+  if (!val) return null;
+  const s = String(val).trim();
+  if (!s) return null;
+  const mUs = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2}):(\d{2})$/);
+  const dt = mUs
+    ? new Date(Date.UTC(Number(mUs[3]), Number(mUs[1]) - 1, Number(mUs[2]), Number(mUs[4]), Number(mUs[5]), Number(mUs[6])))
+    : new Date(s);
+  if (Number.isNaN(dt.getTime())) return null;
+  return dt.toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+export function isUpdateDue(entry) {
+  if (!entry || !entry.autoSync || entry.installMethod === 'reference') return false;
+  const pIso = normalizeIsoUtc(entry.pushedAt);
+  const sIso = normalizeIsoUtc(entry.lastSyncedPushedAt);
+  const pSec = pIso ? Math.floor(Date.parse(pIso) / 1000) : 0;
+  const sSec = sIso ? Math.floor(Date.parse(sIso) / 1000) : 0;
+  if (pSec && sSec) return pSec > sSec;
+  if (!entry.seeded && !sSec && pSec > 0) return true;
+  return false;
+}
 
 export function normalizeRepoUrl(url) {
   const m = String(url || '').trim().match(/github\.com[:/]([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+?)(\.git)?([/?#].*)?$/i);
@@ -83,8 +109,8 @@ export function readState() {
       skillName: v.skillName ?? null,
       bundle: v.bundle || 'standalone',
       detectedKinds: Array.isArray(v.detectedKinds) ? v.detectedKinds : [],
-      pushedAt: v.pushedAt ?? null,
-      lastSyncedPushedAt: v.lastSyncedPushedAt ?? null,
+      pushedAt: normalizeIsoUtc(v.pushedAt),
+      lastSyncedPushedAt: normalizeIsoUtc(v.lastSyncedPushedAt),
       seeded: Boolean(v.seeded),
       description: String(v.description || ''),
       htmlUrl: String(v.htmlUrl || `https://github.com/${k}`),
@@ -119,9 +145,9 @@ export function inferMethod(markers) {
 
 export function targetListName(entry) {
   if (entry.customList) return entry.customList;
-  if (entry.installedInAgy || entry.decision === 'approved') return 'Antigravity - Installed';
   if (entry.decision === 'skipped') return 'Antigravity - Skipped';
   if (entry.decision === 'reference') return 'Antigravity - Reference';
+  if (entry.decision === 'approved' || entry.installedInAgy) return 'Antigravity - Installed';
   if (entry.decision === 'pending' && (entry.isSkillOrPlugin || (entry.detectedKinds || []).length > 0)) return 'Antigravity - Skills Inbox';
   return 'Antigravity - Reference';
 }
@@ -238,9 +264,12 @@ export function resolveInstalledStatus(repo, entry, idx) {
   if (KNOWN_SKILLS[norm]) return `skill:${KNOWN_SKILLS[norm]}`;
   if (entry?.pluginId && idx.pluginIds.has(entry.pluginId.toLowerCase())) return `plugin:${idx.pluginIds.get(entry.pluginId.toLowerCase())}`;
   if (entry?.skillName && idx.skillNames.has(entry.skillName.toLowerCase())) return `skill:${idx.skillNames.get(entry.skillName.toLowerCase())}`;
-  const short = repo.split('/')[1].toLowerCase();
-  if (idx.pluginIds.has(short)) return `plugin:${idx.pluginIds.get(short)}`;
-  if (idx.skillNames.has(short)) return `skill:${idx.skillNames.get(short)}`;
+  const allowShort = Boolean((entry?.detectedKinds || []).length > 0 || entry?.isSkillOrPlugin || entry?.decision === 'approved');
+  if (allowShort) {
+    const short = repo.split('/')[1].toLowerCase();
+    if (idx.pluginIds.has(short)) return `plugin:${idx.pluginIds.get(short)}`;
+    if (idx.skillNames.has(short)) return `skill:${idx.skillNames.get(short)}`;
+  }
   return '';
 }
 
@@ -448,9 +477,19 @@ export async function installRepo(repo, entry) {
   if (!REPO_RE.test(repo)) return { ok: false, log: `Invalid repo: ${repo}` };
   const method = entry.installMethod || 'agy-plugin';
   if (method === 'agy-plugin') {
+    const plugName = String(entry.pluginId || (String(entry.installedInAgy || '').startsWith('plugin:') ? String(entry.installedInAgy).slice(7) : '')).trim();
+    const plugDir = plugName ? path.join(PLUGINS_DIR, plugName) : '';
+    const hasGit = Boolean(plugDir && fs.existsSync(path.join(plugDir, '.git')));
+    if (hasGit) {
+      const pull = await runCmd('git', ['-C', plugDir, 'pull', '--ff-only'], 180000);
+      if (pull.code === 0) {
+        return { ok: true, log: `Updated via git pull: ${(pull.stdout + pull.stderr).trim().slice(-400)}` };
+      }
+    }
     let r = await runCmd('agy', ['plugin', 'install', `https://github.com/${repo}`], 300000);
-    if (r.code !== 0 && /Access is denied/i.test(r.stdout + r.stderr)) {
-      await new Promise((res) => setTimeout(res, 2000));
+    const out = (r.stdout + r.stderr).trim();
+    if (r.code !== 0 && /Access is denied|already installed|already exists/i.test(out) && plugName) {
+      await runCmd('agy', ['plugin', 'uninstall', plugName], 60000);
       r = await runCmd('agy', ['plugin', 'install', `https://github.com/${repo}`], 300000);
     }
     return { ok: r.code === 0, log: (r.stdout + r.stderr).trim().slice(-800) };
