@@ -2,6 +2,8 @@ const CSRF = document.querySelector('meta[name="agy-csrf"]')?.content || '';
 let DATA = null;
 let ACTIVE_TAB = 'stars';
 let ACTIVE_STATUS = 'inbox';
+let INITIALIZED = false;
+let BUSY_COUNT = 0;
 const SELECTED = new Set();
 let LOG_LINES = [];
 
@@ -9,6 +11,35 @@ const $ = (id) => document.getElementById(id);
 
 function escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function isStarred(e) {
+  return e.starredOnGitHub !== false;
+}
+
+function isSkillRepo(e) {
+  return Boolean(e.isSkillOrPlugin || (e.detectedKinds || []).length);
+}
+
+function isUpdateDue(e) {
+  return Boolean(e.autoSync && e.pushedAt && e.lastSyncedPushedAt && e.pushedAt !== e.lastSyncedPushedAt);
+}
+
+function formatRelativeDate(iso) {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return 'just now';
+  const min = Math.floor(diffSec / 60);
+  if (min < 60) return `${min}m ago`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h ago`;
+  const day = Math.floor(hr / 24);
+  if (day < 30) return `${day}d ago`;
+  const mo = Math.floor(day / 30);
+  if (mo < 12) return `${mo}mo ago`;
+  return `${Math.floor(mo / 12)}y ago`;
 }
 
 function toast(msg) {
@@ -28,6 +59,12 @@ function addLogs(lines) {
   $('logBadge').textContent = String(LOG_LINES.length);
 }
 
+function setBusy(delta) {
+  BUSY_COUNT = Math.max(0, BUSY_COUNT + delta);
+  const bar = $('busyBar');
+  if (bar) bar.classList.toggle('active', BUSY_COUNT > 0);
+}
+
 async function api(path, method = 'GET', body = null) {
   const opts = { method, headers: {} };
   if (method === 'POST') {
@@ -35,12 +72,17 @@ async function api(path, method = 'GET', body = null) {
     opts.headers['X-AgyStars-Token'] = CSRF;
     opts.body = JSON.stringify(body || {});
   }
-  const res = await fetch(path, opts);
-  const json = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
-  if (json.logs) addLogs(json.logs);
-  if (json.bootstrap) { DATA = json.bootstrap; renderAll(); }
-  if (!res.ok) throw new Error(json.error || `Request failed (${res.status})`);
-  return json;
+  setBusy(1);
+  try {
+    const res = await fetch(path, opts);
+    const json = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+    if (json.logs) addLogs(json.logs);
+    if (json.bootstrap) { DATA = json.bootstrap; renderAll(); }
+    if (!res.ok) throw new Error(json.error || `Request failed (${res.status})`);
+    return json;
+  } finally {
+    setBusy(-1);
+  }
 }
 
 function withBusy(btn, fn) {
@@ -50,11 +92,34 @@ function withBusy(btn, fn) {
     .finally(() => { if (btn) btn.disabled = false; });
 }
 
-function allListNames() {
-  const names = new Set(Object.keys(DATA?.managedLists || {}));
-  for (const l of (DATA?.githubLists?.lists || [])) names.add(l.name);
-  for (const r of Object.values(DATA?.state?.repos || {})) if (r.customList) names.add(r.customList);
-  return [...names];
+function getManagedAndCustomLists() {
+  const managedSet = new Set(Object.keys(DATA?.managedLists || {}));
+  const managed = [...managedSet];
+  const customSet = new Set();
+  for (const l of (DATA?.githubLists?.lists || [])) {
+    if (!managedSet.has(l.name)) customSet.add(l.name);
+  }
+  for (const r of Object.values(DATA?.state?.repos || {})) {
+    if (r.customList && !managedSet.has(r.customList)) customSet.add(r.customList);
+  }
+  const custom = [...customSet].sort((a, b) => a.localeCompare(b));
+  return { managed, custom };
+}
+
+function buildListOptionsHtml({ includePlaceholder = '', autoValue = '', autoLabel = '', selected = '' } = {}) {
+  const { managed, custom } = getManagedAndCustomLists();
+  const parts = [];
+  if (includePlaceholder) parts.push(`<option value="">${escapeHtml(includePlaceholder)}</option>`);
+  if (autoLabel) {
+    parts.push(`<optgroup label="Automatic"><option value="${escapeHtml(autoValue)}" ${selected === autoValue ? 'selected' : ''}>${escapeHtml(autoLabel)}</option></optgroup>`);
+  }
+  if (managed.length) {
+    parts.push(`<optgroup label="Antigravity Lists">${managed.map((n) => `<option value="${escapeHtml(n)}" ${selected === n ? 'selected' : ''}>${escapeHtml(n)}</option>`).join('')}</optgroup>`);
+  }
+  if (custom.length) {
+    parts.push(`<optgroup label="Your Custom Lists">${custom.map((n) => `<option value="${escapeHtml(n)}" ${selected === n ? 'selected' : ''}>${escapeHtml(n)}</option>`).join('')}</optgroup>`);
+  }
+  return parts.join('');
 }
 
 function effectiveList(entry) {
@@ -62,7 +127,18 @@ function effectiveList(entry) {
   if (entry.installedInAgy || entry.decision === 'approved') return 'Antigravity - Installed';
   if (entry.decision === 'skipped') return 'Antigravity - Skipped';
   if (entry.decision === 'reference') return 'Antigravity - Reference';
-  return (entry.isSkillOrPlugin || (entry.detectedKinds || []).length) ? 'Antigravity - Skills Inbox' : 'Antigravity - Reference';
+  return isSkillRepo(entry) ? 'Antigravity - Skills Inbox' : 'Antigravity - Reference';
+}
+
+function applyStatusSelection(statusId) {
+  ACTIVE_STATUS = statusId;
+  if (statusId === 'inbox') {
+    $('onlySkills').checked = true;
+  } else if (statusId === 'all' || statusId === 'reference' || statusId === 'skipped' || statusId === 'local') {
+    $('onlySkills').checked = false;
+  }
+  renderFiltersAndDropdowns();
+  renderStars();
 }
 
 function getFilteredRows() {
@@ -70,76 +146,160 @@ function getFilteredRows() {
   const q = $('searchInput').value.trim().toLowerCase();
   const listF = $('listFilter').value;
   const onlySkills = $('onlySkills').checked;
-  return repos.filter(([name, e]) => {
-    const isSkill = Boolean(e.isSkillOrPlugin || (e.detectedKinds || []).length);
-    if (onlySkills && ACTIVE_STATUS !== 'all' && ACTIVE_STATUS !== 'reference' && !isSkill && !e.installedInAgy) return false;
+  const sortMode = $('sortSelect').value || 'name';
+
+  const filtered = repos.filter(([name, e]) => {
+    const skill = isSkillRepo(e);
+    if (ACTIVE_STATUS === 'all' && !isStarred(e)) return false;
+    if (ACTIVE_STATUS === 'local' && isStarred(e)) return false;
+    if (ACTIVE_STATUS === 'updates' && !isUpdateDue(e)) return false;
     if (ACTIVE_STATUS === 'inbox' && e.decision !== 'pending') return false;
     if (ACTIVE_STATUS === 'approved' && e.decision !== 'approved' && !e.installedInAgy) return false;
     if (ACTIVE_STATUS === 'skipped' && e.decision !== 'skipped') return false;
     if (ACTIVE_STATUS === 'reference' && e.decision !== 'reference') return false;
+    if (onlySkills && !skill && !e.installedInAgy) return false;
     if (listF && effectiveList(e) !== listF) return false;
     if (q) {
-      const hay = `${name} ${e.description} ${(e.detectedKinds || []).join(' ')} ${e.installedInAgy}`.toLowerCase();
+      const hay = `${name} ${e.description} ${(e.detectedKinds || []).join(' ')} ${e.installedInAgy} ${e.customList || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
-  }).sort((a, b) => a[0].localeCompare(b[0]));
+  });
+
+  filtered.sort((a, b) => {
+    const [nA, eA] = a;
+    const [nB, eB] = b;
+    if (sortMode === 'updated') {
+      const tA = eA.pushedAt ? Date.parse(eA.pushedAt) : 0;
+      const tB = eB.pushedAt ? Date.parse(eB.pushedAt) : 0;
+      if (tA !== tB) return tB - tA;
+    } else if (sortMode === 'skills') {
+      const sA = (isUpdateDue(eA) ? 4 : 0) + (eA.decision === 'pending' ? 2 : 0) + (isSkillRepo(eA) ? 1 : 0);
+      const sB = (isUpdateDue(eB) ? 4 : 0) + (eB.decision === 'pending' ? 2 : 0) + (isSkillRepo(eB) ? 1 : 0);
+      if (sA !== sB) return sB - sA;
+    } else if (sortMode === 'installed') {
+      const iA = eA.installedInAgy ? 1 : 0;
+      const iB = eB.installedInAgy ? 1 : 0;
+      if (iA !== iB) return iB - iA;
+    }
+    return nA.localeCompare(nB);
+  });
+  return filtered;
+}
+
+function renderStatsAndCounts() {
+  const entries = Object.values(DATA.state.repos || {});
+  const counts = {
+    starred: entries.filter((e) => isStarred(e)).length,
+    local: entries.filter((e) => !isStarred(e)).length,
+    inbox: entries.filter((e) => e.decision === 'pending' && isSkillRepo(e)).length,
+    approved: entries.filter((e) => e.decision === 'approved' || e.installedInAgy).length,
+    updates: entries.filter((e) => isUpdateDue(e)).length,
+    skipped: entries.filter((e) => e.decision === 'skipped').length,
+    reference: entries.filter((e) => e.decision === 'reference').length,
+  };
+  const tiles = [
+    ['all', counts.starred, 'GitHub Stars'],
+    ['inbox', counts.inbox, 'Skills Inbox'],
+    ['approved', counts.approved, 'Approved & Installed'],
+    ['updates', counts.updates, 'Updates Due'],
+  ];
+  if (counts.local > 0) tiles.push(['local', counts.local, 'Local Only (not starred)']);
+
+  $('statsStrip').innerHTML = tiles.map(([id, num, label]) =>
+    `<button type="button" class="stat-tile ${ACTIVE_STATUS === id ? 'active' : ''}" data-status="${id}"><div class="stat-value">${num}</div><div class="stat-label">${escapeHtml(label)}</div></button>`
+  ).join('');
+  for (const b of $('statsStrip').querySelectorAll('button')) {
+    b.addEventListener('click', () => applyStatusSelection(b.dataset.status));
+  }
+  return counts;
 }
 
 function renderFiltersAndDropdowns() {
-  const entries = Object.values(DATA.state.repos || {});
-  const counts = {
-    inbox: entries.filter((e) => e.decision === 'pending' && (e.isSkillOrPlugin || (e.detectedKinds || []).length)).length,
-    approved: entries.filter((e) => e.decision === 'approved' || e.installedInAgy).length,
-    skipped: entries.filter((e) => e.decision === 'skipped').length,
-    reference: entries.filter((e) => e.decision === 'reference').length,
-    all: entries.length,
-  };
+  const counts = renderStatsAndCounts();
   const pills = [
     ['inbox', `Skills Inbox (${counts.inbox})`],
     ['approved', `Approved & Installed (${counts.approved})`],
     ['skipped', `Skipped (${counts.skipped})`],
     ['reference', `Reference (${counts.reference})`],
-    ['all', `All Stars (${counts.all})`],
+    ['all', `All GitHub Stars (${counts.starred})`],
   ];
+  if (counts.local > 0) pills.push(['local', `Local Only (${counts.local})`]);
+  if (counts.updates > 0) pills.push(['updates', `Updates Due (${counts.updates})`]);
+
   $('filterPills').innerHTML = pills.map(([id, label]) =>
     `<button type="button" class="pill ${ACTIVE_STATUS === id ? 'active' : ''}" data-status="${id}">${escapeHtml(label)}</button>`
   ).join('');
   for (const b of $('filterPills').querySelectorAll('button')) {
-    b.addEventListener('click', () => { ACTIVE_STATUS = b.dataset.status; renderStars(); renderFiltersAndDropdowns(); });
+    b.addEventListener('click', () => applyStatusSelection(b.dataset.status));
   }
 
-  const lists = allListNames();
   const prevFilter = $('listFilter').value;
-  $('listFilter').innerHTML = '<option value="">All lists</option>' + lists.map((n) => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('');
+  $('listFilter').innerHTML = buildListOptionsHtml({ includePlaceholder: 'All lists' });
   $('listFilter').value = prevFilter;
-  $('bulkListSelect').innerHTML = '<option value="">Move to GitHub List…</option><option value="__AUTO__">Auto (by status)</option>' + lists.map((n) => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('');
-  $('addRepoList').innerHTML = '<option value="">Auto (based on status)</option>' + lists.map((n) => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('');
+  $('bulkListSelect').innerHTML = buildListOptionsHtml({
+    includePlaceholder: 'Assign to GitHub List…',
+    autoValue: '__AUTO__',
+    autoLabel: 'Auto (by status)',
+  });
+  $('addRepoList').innerHTML = buildListOptionsHtml({
+    includePlaceholder: 'Auto (based on status)',
+  });
   $('scopeBanner').hidden = !DATA.githubLists?.scopeRequired;
 }
 
+function syncSelectVisibleCheckbox(rows) {
+  const sv = $('selectVisible');
+  if (!rows.length) {
+    sv.checked = false;
+    sv.indeterminate = false;
+    return;
+  }
+  const checkedVisible = rows.filter(([name]) => SELECTED.has(name)).length;
+  sv.checked = checkedVisible === rows.length;
+  sv.indeterminate = checkedVisible > 0 && checkedVisible < rows.length;
+}
+
 function renderStars() {
+  for (const k of [...SELECTED]) {
+    if (!Object.prototype.hasOwnProperty.call(DATA?.state?.repos || {}, k)) SELECTED.delete(k);
+  }
   const rows = getFilteredRows();
+  const totalInState = Object.keys(DATA?.state?.repos || {}).length;
+  const meta = $('resultsMeta');
+  if (meta) meta.textContent = `Showing ${rows.length} of ${totalInState}`;
+
   const tbody = $('starsBody');
   tbody.innerHTML = '';
   $('emptyState').hidden = rows.length > 0;
-  const lists = allListNames();
 
   for (const [name, e] of rows) {
     const tr = document.createElement('tr');
+    const selected = SELECTED.has(name);
+    if (selected) tr.classList.add('is-selected');
+
     const inAgyBadge = e.installedInAgy
       ? `<span class="badge ok">${escapeHtml(e.installedInAgy)}</span>`
       : `<span class="badge neutral">Not installed</span>`;
+    const updateBadge = isUpdateDue(e) ? `<span class="badge warn">Update available</span>` : '';
+    const notStarredBadge = !isStarred(e)
+      ? `<span class="badge warn">Not starred</span> <button type="button" class="btn tiny star-one" data-repo="${escapeHtml(name)}">★ Star</button>`
+      : '';
     const markers = (e.detectedKinds || []).map((m) => `<span class="badge ref">${escapeHtml(m)}</span>`).join('');
-    const listOpts = ['<option value="">Auto</option>', ...lists.map((n) =>
-      `<option value="${escapeHtml(n)}" ${e.customList === n ? 'selected' : ''}>${escapeHtml(n)}</option>`
-    )].join('');
+    const rel = formatRelativeDate(e.pushedAt);
+    const relHtml = rel ? `<span class="meta-date">Updated ${escapeHtml(rel)}</span>` : '';
+    const listOpts = buildListOptionsHtml({ autoValue: '', autoLabel: 'Auto (by status)', selected: e.customList || '' });
+
     tr.innerHTML = `
-      <td class="col-check"><input type="checkbox" class="row-check" data-repo="${escapeHtml(name)}" ${SELECTED.has(name) ? 'checked' : ''} aria-label="Select ${escapeHtml(name)}" /></td>
+      <td class="col-check"><input type="checkbox" class="row-check" data-repo="${escapeHtml(name)}" ${selected ? 'checked' : ''} aria-label="Select ${escapeHtml(name)}" /></td>
       <td>
-        <a class="repo-link" href="${escapeHtml(e.htmlUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(name)}</a>
+        <div class="repo-head">
+          <a class="repo-link" href="${escapeHtml(e.htmlUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(name)}</a>
+          ${updateBadge}
+          ${notStarredBadge}
+        </div>
         <div class="repo-desc">${escapeHtml(e.description || 'No description')}</div>
-        <div class="marker-row">${markers}</div>
+        <div class="marker-row">${markers}${relHtml}</div>
       </td>
       <td>${inAgyBadge}</td>
       <td>
@@ -163,12 +323,14 @@ function renderStars() {
   for (const cb of tbody.querySelectorAll('.row-check')) {
     cb.addEventListener('change', () => {
       if (cb.checked) SELECTED.add(cb.dataset.repo); else SELECTED.delete(cb.dataset.repo);
+      cb.closest('tr')?.classList.toggle('is-selected', cb.checked);
+      syncSelectVisibleCheckbox(rows);
       renderBulkBar();
     });
   }
   for (const sel of tbody.querySelectorAll('.decision-sel')) {
     sel.addEventListener('change', (ev) => withBusy(sel, async () => {
-      await api('/api/repos/update', 'POST', { repos: [sel.dataset.repo], decision: ev.target.value });
+      await api('/api/repos/update', 'POST', { repos: [sel.dataset.repo], decision: ev.target.value, syncLists: true });
       toast(`Updated ${sel.dataset.repo}`);
     }));
   }
@@ -185,12 +347,28 @@ function renderStars() {
       toast(`Done: ${btn.dataset.repo}`);
     }));
   }
+  for (const btn of tbody.querySelectorAll('.star-one')) {
+    btn.addEventListener('click', () => withBusy(btn, async () => {
+      await api('/api/repos/star', 'POST', { repo: btn.dataset.repo, star: true });
+      toast(`Starred ${btn.dataset.repo} on GitHub`);
+    }));
+  }
+  syncSelectVisibleCheckbox(rows);
   renderBulkBar();
 }
 
 function renderBulkBar() {
   $('bulkBar').hidden = SELECTED.size === 0;
   $('bulkCount').textContent = `${SELECTED.size} selected`;
+}
+
+function jumpToList(listName) {
+  ACTIVE_STATUS = 'all';
+  $('onlySkills').checked = false;
+  switchTab('stars');
+  renderFiltersAndDropdowns();
+  $('listFilter').value = listName;
+  renderStars();
 }
 
 function renderListsTab() {
@@ -201,12 +379,49 @@ function renderListsTab() {
     return;
   }
   grid.innerHTML = lists.map((l) => `
-    <div class="card">
+    <div class="card list-card" data-list-name="${escapeHtml(l.name)}">
       <h3><span>${escapeHtml(l.name)}</span><span class="badge ${l.isManaged ? 'ok' : 'ref'}">${l.isManaged ? 'Managed' : 'Custom'}</span></h3>
       <p class="muted">${escapeHtml(l.description || 'No description')}</p>
       <div><strong>${l.items.length}</strong> repo(s) ${l.isPrivate ? '· Private' : '· Public'}</div>
+      <div class="card-actions">
+        <button type="button" class="btn small list-view" data-list-name="${escapeHtml(l.name)}">View repos →</button>
+        <span class="spacer"></span>
+        ${l.isManaged ? '' : `<button type="button" class="btn small list-edit" data-list-id="${escapeHtml(l.id)}">Edit</button><button type="button" class="btn small danger list-del" data-list-id="${escapeHtml(l.id)}" data-list-name="${escapeHtml(l.name)}">Delete</button>`}
+      </div>
     </div>
   `).join('');
+
+  for (const card of grid.querySelectorAll('.list-card')) {
+    card.addEventListener('click', (ev) => {
+      if (ev.target.closest('button')) return;
+      jumpToList(card.dataset.listName);
+    });
+  }
+  for (const btn of grid.querySelectorAll('.list-view')) {
+    btn.addEventListener('click', () => jumpToList(btn.dataset.listName));
+  }
+  for (const btn of grid.querySelectorAll('.list-edit')) {
+    btn.addEventListener('click', () => {
+      const target = lists.find((x) => x.id === btn.dataset.listId);
+      if (!target) return;
+      $('editListId').value = target.id;
+      $('editListOldName').value = target.name;
+      $('editListName').value = target.name;
+      $('editListDesc').value = target.description || '';
+      $('editListPrivate').checked = Boolean(target.isPrivate);
+      $('editListDialog').showModal();
+    });
+  }
+  for (const btn of grid.querySelectorAll('.list-del')) {
+    btn.addEventListener('click', () => {
+      const lName = btn.dataset.listName;
+      if (!confirm(`Delete GitHub Star List "${lName}"? Your starred repos will remain starred.`)) return;
+      withBusy(btn, async () => {
+        await api('/api/lists/delete', 'POST', { listId: btn.dataset.listId, name: lName });
+        toast(`Deleted list "${lName}"`);
+      });
+    });
+  }
 }
 
 function renderPluginsTab() {
@@ -247,6 +462,17 @@ function renderSettingsTab() {
 
 function renderAll() {
   if (!DATA) return;
+  if (!INITIALIZED) {
+    INITIALIZED = true;
+    const inboxCount = Object.values(DATA.state.repos || {}).filter((e) => e.decision === 'pending' && isSkillRepo(e)).length;
+    if (inboxCount === 0) {
+      ACTIVE_STATUS = 'approved';
+      $('onlySkills').checked = false;
+    } else {
+      ACTIVE_STATUS = 'inbox';
+      $('onlySkills').checked = true;
+    }
+  }
   renderFiltersAndDropdowns();
   renderStars();
   renderListsTab();
@@ -267,6 +493,7 @@ function switchTab(name) {
 for (const b of document.querySelectorAll('.tab')) b.addEventListener('click', () => switchTab(b.dataset.tab));
 $('searchInput').addEventListener('input', renderStars);
 $('listFilter').addEventListener('change', renderStars);
+$('sortSelect').addEventListener('change', renderStars);
 $('onlySkills').addEventListener('change', renderStars);
 $('selectVisible').addEventListener('change', (ev) => {
   for (const [name] of getFilteredRows()) { if (ev.target.checked) SELECTED.add(name); else SELECTED.delete(name); }
@@ -338,6 +565,7 @@ $('btnQuit').addEventListener('click', async () => {
 
 const addDlg = $('addRepoDialog');
 const listDlg = $('newListDialog');
+const editListDlg = $('editListDialog');
 $('btnOpenAdd').addEventListener('click', () => addDlg.showModal());
 $('btnNewList').addEventListener('click', () => listDlg.showModal());
 
@@ -375,6 +603,39 @@ listDlg.addEventListener('close', () => {
     $('newListDesc').value = '';
     toast(`Created list "${name}"`);
   });
+});
+
+editListDlg.addEventListener('close', () => {
+  const val = editListDlg.returnValue;
+  editListDlg.returnValue = '';
+  if (val !== 'save') return;
+  const listId = $('editListId').value;
+  const oldName = $('editListOldName').value;
+  const name = $('editListName').value.trim();
+  if (!listId || !name) return;
+  withBusy($('btnNewList'), async () => {
+    await api('/api/lists/update', 'POST', {
+      listId,
+      oldName,
+      name,
+      description: $('editListDesc').value.trim(),
+      isPrivate: $('editListPrivate').checked,
+    });
+    toast(`Updated list "${name}"`);
+  });
+});
+
+document.addEventListener('keydown', (ev) => {
+  if (document.querySelector('dialog[open]')) return;
+  const tag = (ev.target?.tagName || '').toLowerCase();
+  if (ev.key === '/' && tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
+    ev.preventDefault();
+    if (ACTIVE_TAB !== 'stars') switchTab('stars');
+    $('searchInput').focus();
+  } else if (ev.key === 'Escape' && SELECTED.size > 0) {
+    SELECTED.clear();
+    renderStars();
+  }
 });
 
 if (!('closedBy' in HTMLDialogElement.prototype)) {

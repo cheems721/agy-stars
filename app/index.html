@@ -23,6 +23,7 @@
       <button type="button" class="btn" id="btnOpenAdd">+ Add Repo</button>
     </div>
   </header>
+  <div id="busyBar" class="busy-bar" aria-hidden="true"></div>
 
   <nav class="tabs" role="tablist" aria-label="Workspace sections">
     <button type="button" role="tab" aria-selected="true" data-tab="stars" class="tab active">Stars &amp; Skills</button>
@@ -37,28 +38,39 @@
 
   <main>
     <section id="tab-stars" class="panel">
+      <div id="statsStrip" class="stats-strip" aria-label="Repository summary"></div>
       <div class="pill-row" id="filterPills" role="group" aria-label="Filter by status"></div>
 
       <div class="controls">
         <label class="search-wrap">
           <span class="sr-only">Search repos</span>
-          <input type="search" id="searchInput" placeholder="Search repo, description, or marker…" />
+          <input type="search" id="searchInput" placeholder="Search repo, description, or marker… (press /)" />
         </label>
         <label class="inline-select">
           <span>List</span>
           <select id="listFilter"><option value="">All lists</option></select>
         </label>
+        <label class="inline-select">
+          <span>Sort</span>
+          <select id="sortSelect">
+            <option value="name">Name (A–Z)</option>
+            <option value="updated">Recently updated</option>
+            <option value="skills">Updates &amp; skills first</option>
+            <option value="installed">Installed first</option>
+          </select>
+        </label>
         <label class="inline-check">
           <input type="checkbox" id="onlySkills" checked />
           <span>Only AI skills &amp; plugins</span>
         </label>
+        <span id="resultsMeta" class="results-meta"></span>
       </div>
 
       <div id="bulkBar" class="bulk-bar" hidden>
         <strong id="bulkCount">0 selected</strong>
         <button type="button" class="btn primary small" id="bulkInstall">Install Selected Now</button>
-        <select id="bulkListSelect" aria-label="Move selected to GitHub list">
-          <option value="">Move to GitHub List…</option>
+        <select id="bulkListSelect" aria-label="Assign selected repos to GitHub Star List">
+          <option value="">Assign to GitHub List…</option>
         </select>
         <button type="button" class="btn small" data-bulk-decision="approved">Approve</button>
         <button type="button" class="btn small" data-bulk-decision="pending">Move to Inbox</button>
@@ -199,6 +211,27 @@
       <div class="dialog-actions">
         <button type="submit" value="cancel" class="btn">Cancel</button>
         <button type="submit" value="create" class="btn primary">Create List</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="editListDialog" closedby="any" aria-labelledby="editListTitle">
+    <h1 id="editListTitle">Edit GitHub Star List</h1>
+    <form method="dialog" id="editListForm" class="dialog-form">
+      <input type="hidden" id="editListId" />
+      <input type="hidden" id="editListOldName" />
+      <label class="field">
+        <span>List name</span>
+        <input type="text" id="editListName" required autofocus />
+      </label>
+      <label class="field">
+        <span>Description (optional)</span>
+        <input type="text" id="editListDesc" placeholder="Short note about what goes in this list" />
+      </label>
+      <label class="inline-check"><input type="checkbox" id="editListPrivate" /><span>Make list private</span></label>
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="btn">Cancel</button>
+        <button type="submit" value="save" class="btn primary">Save Changes</button>
       </div>
     </form>
   </dialog>

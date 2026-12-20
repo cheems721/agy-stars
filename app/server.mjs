@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import {
   REPO_RE, PROMPT_PREFIX, CORE_PLUGINS, KEEP_EXCLUDES, MANAGED_LISTS,
   readState, saveState, findKeyCI, inferMethod, getInstalledIndex, resolveInstalledStatus,
-  scanStars, fetchGitHubLists, createGitHubList, syncGitHubLists, ghRest,
+  scanStars, fetchGitHubLists, createGitHubList, updateGitHubList, deleteGitHubList, setRepoStarred, syncGitHubLists, ghRest,
   installRepo, resetToCore, ensureSkillsJson, getPluginsAndBundles, togglePlugins,
   getConversations, getScheduleStatus, setSchedule, notifyChat,
 } from './core.mjs';
@@ -107,14 +107,16 @@ const server = http.createServer(async (req, res) => {
         const sr = await scanStars(state);
         if (!sr.ok) return sendJson(res, 502, sr);
         const lr = body.skipLists ? { ok: true, logs: [] } : await syncGitHubLists(state, { dryRun: false });
-        return sendJson(res, 200, { ok: true, scanned: sr.scanned, added: sr.added, listSync: lr, logs: [...sr.logs, ...(lr.logs || [])], bootstrap: await buildBootstrap() });
+        return sendJson(res, 200, { ok: true, scanned: sr.scanned, added: sr.added, removed: sr.removed, listSync: lr, logs: [...sr.logs, ...(lr.logs || [])], bootstrap: await buildBootstrap() });
       }
       if (p === '/api/repos/add') {
         const repo = String(body.repo || '').trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/\/+$/, '');
         if (!REPO_RE.test(repo)) return sendJson(res, 400, { ok: false, error: 'Enter a valid owner/repo (e.g. obra/superpowers).' });
         const logs = [];
+        let starredOk = false;
         if (body.starOnGitHub) {
           const stRes = await ghRest('PUT', `/user/starred/${repo}`);
+          starredOk = Boolean(stRes.ok);
           logs.push(stRes.ok ? `Starred ${repo} on GitHub.` : `Star note: ${stRes.error}`);
         }
         const meta = await ghRest('GET', `/repos/${repo}`);
@@ -144,6 +146,7 @@ const server = http.createServer(async (req, res) => {
           installedInAgy: inAgy,
           isSkillOrPlugin: markers.length > 0 || inferred !== 'reference' || Boolean(inAgy),
           customList: String(body.customList || ''),
+          starredOnGitHub: Boolean(body.starOnGitHub ? starredOk : state.repos[key]?.starredOnGitHub),
         };
         if (body.installNow) {
           const ir = await installRepo(key, state.repos[key]);
@@ -161,6 +164,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (p === '/api/repos/update') {
         const list = Array.isArray(body.repos) ? body.repos : [];
+        const dropCustomFor = new Map();
         let changed = 0;
         for (const rName of list) {
           const key = findKeyCI(state.repos, rName);
@@ -172,13 +176,48 @@ const server = http.createServer(async (req, res) => {
             if (body.decision === 'approved' && e.installMethod === 'reference') e.installMethod = 'agy-plugin';
           }
           if (typeof body.autoSync === 'boolean') e.autoSync = body.autoSync;
-          if (typeof body.customList === 'string') e.customList = body.customList;
+          if (typeof body.customList === 'string') {
+            if (e.customList && !Object.prototype.hasOwnProperty.call(MANAGED_LISTS, e.customList) && e.customList !== body.customList) {
+              dropCustomFor.set(key.toLowerCase(), e.customList);
+            }
+            e.customList = body.customList;
+          }
           if (body.installMethod) e.installMethod = body.installMethod;
           changed++;
         }
         saveState(state);
-        const lr = body.syncLists ? await syncGitHubLists(state, { dryRun: false }) : { ok: true, logs: [] };
+        const lr = body.syncLists ? await syncGitHubLists(state, { dryRun: false, dropCustomFor }) : { ok: true, logs: [] };
         return sendJson(res, 200, { ok: true, changed, logs: [`Updated ${changed} repo(s).`, ...(lr.logs || [])], bootstrap: await buildBootstrap() });
+      }
+      if (p === '/api/repos/star') {
+        const rawRepo = String(body.repo || '').trim();
+        if (!REPO_RE.test(rawRepo)) return sendJson(res, 400, { ok: false, error: 'Invalid repo name.' });
+        const star = body.star !== false;
+        const key = findKeyCI(state.repos, rawRepo) || rawRepo;
+        const sr = await setRepoStarred(key, star);
+        if (!sr.ok) return sendJson(res, 502, sr);
+        const logs = [star ? `Starred ${key} on GitHub.` : `Unstarred ${key} on GitHub.`];
+        const e = state.repos[key];
+        if (e) {
+          if (star) {
+            e.starredOnGitHub = true;
+            if (sr.nodeId) e.nodeId = sr.nodeId;
+            if (sr.pushedAt) e.pushedAt = sr.pushedAt;
+            if (sr.description) e.description = sr.description;
+            if (sr.htmlUrl) e.htmlUrl = sr.htmlUrl;
+          } else if (e.installedInAgy || e.decision === 'approved') {
+            e.starredOnGitHub = false;
+            e.nodeId = null;
+          } else {
+            delete state.repos[key];
+          }
+          saveState(state);
+        }
+        if (star && e) {
+          const lr = await syncGitHubLists(state, { dryRun: false });
+          logs.push(...(lr.logs || []));
+        }
+        return sendJson(res, 200, { ok: true, logs, bootstrap: await buildBootstrap() });
       }
       if (p === '/api/repos/install') {
         const repos = Array.isArray(body.repos) ? body.repos : [];
@@ -252,6 +291,41 @@ const server = http.createServer(async (req, res) => {
         const cr = await createGitHubList({ name, description: String(body.description || ''), isPrivate: Boolean(body.isPrivate) });
         if (!cr.ok) return sendJson(res, 502, cr);
         return sendJson(res, 200, { ok: true, logs: [`Created GitHub Star List: ${name}`], bootstrap: await buildBootstrap() });
+      }
+      if (p === '/api/lists/update') {
+        const listId = String(body.listId || '').trim();
+        const oldName = String(body.oldName || '').trim();
+        const name = String(body.name || '').trim();
+        if (!listId || !name) return sendJson(res, 400, { ok: false, error: 'List ID and name are required.' });
+        if (Object.prototype.hasOwnProperty.call(MANAGED_LISTS, oldName)) {
+          return sendJson(res, 400, { ok: false, error: 'Managed Antigravity lists cannot be renamed.' });
+        }
+        const ur = await updateGitHubList({ listId, name, description: String(body.description || ''), isPrivate: Boolean(body.isPrivate) });
+        if (!ur.ok) return sendJson(res, 502, ur);
+        if (oldName && oldName !== name) {
+          for (const e of Object.values(state.repos)) {
+            if (e.customList === oldName) e.customList = name;
+          }
+          saveState(state);
+        }
+        return sendJson(res, 200, { ok: true, logs: [`Updated GitHub Star List: ${name}`], bootstrap: await buildBootstrap() });
+      }
+      if (p === '/api/lists/delete') {
+        const listId = String(body.listId || '').trim();
+        const name = String(body.name || '').trim();
+        if (!listId) return sendJson(res, 400, { ok: false, error: 'List ID is required.' });
+        if (Object.prototype.hasOwnProperty.call(MANAGED_LISTS, name)) {
+          return sendJson(res, 400, { ok: false, error: 'Managed Antigravity lists cannot be deleted.' });
+        }
+        const dr = await deleteGitHubList({ listId });
+        if (!dr.ok) return sendJson(res, 502, dr);
+        if (name) {
+          for (const e of Object.values(state.repos)) {
+            if (e.customList === name) e.customList = '';
+          }
+          saveState(state);
+        }
+        return sendJson(res, 200, { ok: true, logs: [`Deleted GitHub Star List: ${name || listId}`], bootstrap: await buildBootstrap() });
       }
       if (p === '/api/lists/sync') {
         const lr = await syncGitHubLists(state, { dryRun: Boolean(body.dryRun) });

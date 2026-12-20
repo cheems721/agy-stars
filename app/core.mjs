@@ -92,6 +92,7 @@ export function readState() {
       installedInAgy: String(v.installedInAgy || ''),
       isSkillOrPlugin: Boolean(v.isSkillOrPlugin || (v.detectedKinds && v.detectedKinds.length > 0) || v.installMethod !== 'reference'),
       customList: String(v.customList || ''),
+      starredOnGitHub: v.starredOnGitHub !== undefined ? Boolean(v.starredOnGitHub) : Boolean(v.nodeId || !v.seeded),
     };
   }
   return {
@@ -250,6 +251,8 @@ export async function scanStars(state) {
   let cursor = null;
   let scanned = 0;
   let added = 0;
+  let removed = 0;
+  const seenKeys = new Set();
   for (let page = 0; page < 20; page++) {
     const sr = await ghGraphQL(q, cursor ? { after: cursor } : {});
     if (!sr.ok) return { ok: false, scopeRequired: sr.scopeRequired, error: sr.error, logs };
@@ -258,6 +261,7 @@ export async function scanStars(state) {
       const full = String(item.nameWithOwner || '');
       if (!REPO_RE.test(full)) continue;
       scanned++;
+      seenKeys.add(full.toLowerCase());
       const entryNames = (item.object?.entries || []).map((e) => String(e.name));
       const markers = MARKERS.filter((m) => entryNames.includes(m));
       const inferred = inferMethod(markers);
@@ -272,6 +276,7 @@ export async function scanStars(state) {
         if (e.seeded && !e.lastSyncedPushedAt && e.pushedAt) e.lastSyncedPushedAt = e.pushedAt;
         e.installedInAgy = resolveInstalledStatus(existing, e, idx);
         if (e.installedInAgy || e.installMethod !== 'reference' || e.detectedKinds.length) e.isSkillOrPlugin = true;
+        e.starredOnGitHub = true;
       } else {
         const inAgy = resolveInstalledStatus(full, null, idx);
         const isSkill = markers.length > 0 || inferred !== 'reference' || Boolean(inAgy);
@@ -279,7 +284,7 @@ export async function scanStars(state) {
           decision: 'pending', autoSync: false, installMethod: inferred, pluginId: null, skillName: null,
           bundle: 'standalone', detectedKinds: markers, pushedAt: item.pushedAt || null, lastSyncedPushedAt: null,
           seeded: false, description: String(item.description || ''), htmlUrl: String(item.url || `https://github.com/${full}`),
-          nodeId: item.id || null, installedInAgy: inAgy, isSkillOrPlugin: isSkill, customList: '',
+          nodeId: item.id || null, installedInAgy: inAgy, isSkillOrPlugin: isSkill, customList: '', starredOnGitHub: true,
         };
         added++;
       }
@@ -288,12 +293,22 @@ export async function scanStars(state) {
     cursor = conn.pageInfo.endCursor;
   }
   for (const rk of Object.keys(state.repos)) {
-    state.repos[rk].installedInAgy = resolveInstalledStatus(rk, state.repos[rk], idx);
+    const e = state.repos[rk];
+    e.installedInAgy = resolveInstalledStatus(rk, e, idx);
+    if (!seenKeys.has(rk.toLowerCase())) {
+      if (e.installedInAgy || e.decision === 'approved') {
+        e.starredOnGitHub = false;
+        e.nodeId = null;
+      } else {
+        delete state.repos[rk];
+        removed++;
+      }
+    }
   }
   state.lastScanUtc = new Date().toISOString();
   saveState(state);
-  logs.push(`Scanned ${scanned} starred repo(s); ${added} newly added to pending inbox.`);
-  return { ok: true, scanned, added, logs };
+  logs.push(`Scanned ${scanned} starred repo(s); ${added} added to inbox; ${removed} unstarred repo(s) removed.`);
+  return { ok: true, scanned, added, removed, logs };
 }
 
 export async function fetchGitHubLists() {
@@ -316,7 +331,34 @@ export async function createGitHubList({ name, description = '', isPrivate = fal
   return ghGraphQL(mut, { name: String(name).trim(), desc: String(description || ''), priv: Boolean(isPrivate) });
 }
 
-export async function syncGitHubLists(state, { dryRun = false } = {}) {
+export async function updateGitHubList({ listId, name, description = '', isPrivate = false }) {
+  const mut = 'mutation($listId: ID!, $name: String!, $desc: String!, $priv: Boolean!) { updateUserList(input: { listId: $listId, name: $name, description: $desc, isPrivate: $priv }) { list { id name description isPrivate } } }';
+  return ghGraphQL(mut, { listId: String(listId), name: String(name).trim(), desc: String(description || ''), priv: Boolean(isPrivate) });
+}
+
+export async function deleteGitHubList({ listId }) {
+  const mut = 'mutation($listId: ID!) { deleteUserList(input: { listId: $listId }) { user { login } } }';
+  return ghGraphQL(mut, { listId: String(listId) });
+}
+
+export async function setRepoStarred(repo, star = true) {
+  const res = await ghRest(star ? 'PUT' : 'DELETE', `/user/starred/${repo}`);
+  if (!res.ok) return { ok: false, error: res.error || `HTTP ${res.status}` };
+  if (star) {
+    const meta = await ghRest('GET', `/repos/${repo}`);
+    return {
+      ok: true,
+      starred: true,
+      nodeId: meta.data?.node_id || null,
+      pushedAt: meta.data?.pushed_at || null,
+      description: meta.data?.description || '',
+      htmlUrl: meta.data?.html_url || `https://github.com/${repo}`,
+    };
+  }
+  return { ok: true, starred: false };
+}
+
+export async function syncGitHubLists(state, { dryRun = false, dropCustomFor = null } = {}) {
   const logs = [];
   const fetched = await fetchGitHubLists();
   if (!fetched.ok) return { ok: false, scopeRequired: fetched.scopeRequired, error: fetched.error, moved: 0, lists: [], logs };
@@ -366,11 +408,15 @@ export async function syncGitHubLists(state, { dryRun = false } = {}) {
       const tName = targetListName(entry);
       const cur = repoLists.get(rn.nameWithOwner.toLowerCase()) || [];
       const curManaged = cur.filter((x) => x.isManaged).map((x) => x.name);
-      const keepIds = cur.filter((x) => !x.isManaged).map((x) => x.id);
-      if (entry.customList) {
-        if (cur.some((x) => x.name === entry.customList)) continue;
-      } else if (curManaged.length === 1 && curManaged[0] === tName) {
-        continue;
+      const dropOld = dropCustomFor instanceof Map ? dropCustomFor.get(rn.nameWithOwner.toLowerCase()) : null;
+      const keepIds = cur.filter((x) => !x.isManaged && (!dropOld || x.name !== dropOld)).map((x) => x.id);
+      const droppedPresent = Boolean(dropOld && cur.some((x) => x.name === dropOld));
+      if (!droppedPresent) {
+        if (entry.customList) {
+          if (cur.some((x) => x.name === entry.customList)) continue;
+        } else if (curManaged.length === 1 && curManaged[0] === tName) {
+          continue;
+        }
       }
       if (dryRun) {
         logs.push(`[DRY-RUN] ${key} -> [${tName}]`);

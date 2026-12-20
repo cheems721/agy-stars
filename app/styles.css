@@ -42,6 +42,8 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 body {
   margin: 0;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -161,6 +163,50 @@ input[type="search"], input[type="text"], input[type="time"], select {
 .search-wrap input { width: 100%; }
 .inline-select, .inline-check { display: inline-flex; align-items: center; gap: 6px; font-size: 0.88rem; color: var(--muted); }
 
+.busy-bar {
+  height: 3px;
+  background: transparent;
+  overflow: hidden;
+  position: relative;
+}
+.busy-bar.active::after {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inline-size: 40%;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  animation: agySlide 1.1s ease-in-out infinite;
+}
+@keyframes agySlide {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(350%); }
+}
+
+.stats-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.stat-tile {
+  appearance: none;
+  text-align: left;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  cursor: pointer;
+  color: var(--text);
+  font: inherit;
+  transition: border-color 0.15s ease, transform 0.12s ease;
+}
+.stat-tile:hover { border-color: var(--accent); transform: translateY(-1px); }
+.stat-tile.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.stat-value { font-size: 1.45rem; font-weight: 700; line-height: 1.15; }
+.stat-label { font-size: 0.8rem; color: var(--muted); margin-top: 2px; }
+
+.results-meta { font-size: 0.82rem; color: var(--muted); margin-left: auto; white-space: nowrap; }
+
 .bulk-bar {
   position: sticky;
   top: 0;
@@ -174,6 +220,7 @@ input[type="search"], input[type="text"], input[type="time"], select {
   border-radius: var(--radius);
   background: var(--surface-2);
   border: 1px solid var(--accent);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
 }
 
 .table-wrapper {
@@ -189,11 +236,15 @@ table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 0.
 thead { position: sticky; inset-block-start: 0; z-index: 2; background: var(--surface-2); }
 th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; }
 tbody tr:hover { background: color-mix(in srgb, var(--surface-2) 60%, transparent); }
+tbody tr.is-selected { background: color-mix(in srgb, var(--accent) 11%, transparent); }
 .col-check { width: 38px; text-align: center; }
+.repo-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .repo-link { font-weight: 600; color: var(--accent); text-decoration: none; }
 .repo-link:hover { text-decoration: underline; }
 .repo-desc { font-size: 0.8rem; color: var(--muted); margin-top: 2px; max-width: 440px; }
-.marker-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.marker-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 5px; }
+.meta-date { font-size: 0.74rem; color: var(--muted); margin-left: 2px; }
+.btn.tiny { padding: 1px 7px; font-size: 0.74rem; border-radius: 999px; }
 
 .badge {
   display: inline-block;
@@ -235,6 +286,10 @@ tbody tr:hover { background: color-mix(in srgb, var(--surface-2) 60%, transparen
   gap: 10px;
 }
 .card h3 { margin: 0; font-size: 1rem; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.list-card { cursor: pointer; transition: border-color 0.15s ease, transform 0.12s ease; }
+.list-card:hover { border-color: var(--accent); transform: translateY(-1px); }
+.card-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: auto; padding-top: 6px; border-top: 1px solid var(--border); }
+.card-actions .spacer { flex: 1; }
 .field { display: flex; flex-direction: column; gap: 4px; font-size: 0.85rem; color: var(--muted); }
 .plugin-list { display: flex; flex-direction: column; gap: 6px; }
 .plugin-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 0.85rem; }

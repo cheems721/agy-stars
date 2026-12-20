@@ -34,7 +34,8 @@ function New-AgyStarsEntry {
     [string]$PluginId = $null, [string]$SkillName = $null, [string]$Bundle = 'standalone',
     [string[]]$DetectedKinds = @(), [string]$PushedAt = $null, [string]$LastSyncedPushedAt = $null,
     [bool]$Seeded = $false, [string]$Description = '', [string]$Repo = '',
-    [string]$NodeId = $null, [string]$InstalledInAgy = '', [bool]$IsSkillOrPlugin = $false
+    [string]$NodeId = $null, [string]$InstalledInAgy = '', [bool]$IsSkillOrPlugin = $false,
+    [string]$CustomList = '', [bool]$StarredOnGitHub = $true
   )
   return [ordered]@{
     decision           = $Decision
@@ -52,6 +53,8 @@ function New-AgyStarsEntry {
     nodeId             = $NodeId
     installedInAgy     = $InstalledInAgy
     isSkillOrPlugin    = $IsSkillOrPlugin
+    customList         = $CustomList
+    starredOnGitHub    = $StarredOnGitHub
   }
 }
 
@@ -142,6 +145,8 @@ function Read-AgyStarsState {
         nodeId             = if ($v.PSObject.Properties['nodeId']) { $v.nodeId } else { $null }
         installedInAgy     = if ($v.PSObject.Properties['installedInAgy'] -and $v.installedInAgy) { [string]$v.installedInAgy } else { '' }
         isSkillOrPlugin    = if ($v.PSObject.Properties['isSkillOrPlugin']) { [bool]$v.isSkillOrPlugin } else { ($kinds.Count -gt 0 -or [string]$v.installMethod -ne 'reference') }
+        customList         = if ($v.PSObject.Properties['customList'] -and $v.customList) { [string]$v.customList } else { '' }
+        starredOnGitHub    = if ($v.PSObject.Properties['starredOnGitHub']) { [bool]$v.starredOnGitHub } else { ([bool]$v.nodeId -or -not [bool]$v.seeded) }
       }
     }
   }
@@ -395,6 +400,7 @@ function Resolve-AgyInstalledStatus {
 
 function Get-AgyTargetListName {
   param($Entry)
+  if ($Entry.customList) { return [string]$Entry.customList }
   if ($Entry.installedInAgy -or $Entry.decision -eq 'approved') { return 'Antigravity - Installed' }
   if ($Entry.decision -eq 'skipped') { return 'Antigravity - Skipped' }
   if ($Entry.decision -eq 'reference') { return 'Antigravity - Reference' }
@@ -481,6 +487,21 @@ function Sync-AgyGitHubLists {
       }
     }
   }
+  foreach ($rv in $State.repos.Values) {
+    if ($rv.customList -and -not $listIdByName.ContainsKey([string]$rv.customList)) {
+      $cName = [string]$rv.customList
+      if ($DryRun) {
+        Write-Host "[DRY-RUN] Would create custom GitHub Star List: $cName" -ForegroundColor DarkGray
+      } else {
+        $mutCreate = 'mutation($name: String!, $desc: String!) { createUserList(input: { name: $name, description: $desc, isPrivate: false }) { list { id name } } }'
+        $cr = Invoke-AgyGraphQL -Query $mutCreate -Variables @{ name = $cName; desc = 'Custom list managed via agy-stars' } -Headers $Headers
+        if ($cr.Ok) {
+          $listIdByName[$cName] = [string]$cr.Data.createUserList.list.id
+          Write-Host "Created custom GitHub Star List: $cName" -ForegroundColor Green
+        }
+      }
+    }
+  }
   $cursor = $null
   $moved = 0
   $pages = 0
@@ -499,14 +520,20 @@ function Sync-AgyGitHubLists {
       $entry.nodeId = [string]$repoNode.id
       $targetName = Get-AgyTargetListName $entry
       $curManaged = @()
+      $curAll = @()
       $keepIds = @()
       $rn = $full.ToLowerInvariant()
       if ($repoLists.ContainsKey($rn)) {
         foreach ($ln in $repoLists[$rn]) {
+          $curAll += $ln.Name
           if ($ln.IsManaged) { $curManaged += $ln.Name } else { $keepIds += $ln.Id }
         }
       }
-      if ($curManaged.Count -eq 1 -and $curManaged[0] -eq $targetName) { continue }
+      if ($entry.customList) {
+        if ($curAll -contains [string]$entry.customList) { continue }
+      } elseif ($curManaged.Count -eq 1 -and $curManaged[0] -eq $targetName) {
+        continue
+      }
       if ($DryRun) {
         Write-Host "[DRY-RUN] Would place $key -> [$targetName]" -ForegroundColor DarkGray
         $moved++
@@ -706,8 +733,9 @@ function Show-AgyStarsCheckboxPicker {
 
 function Show-AgyStarsCounts {
   param($State)
-  $approved = 0; $pendingSkills = 0; $pendingOther = 0; $skipped = 0; $ref = 0
+  $approved = 0; $pendingSkills = 0; $pendingOther = 0; $skipped = 0; $ref = 0; $starred = 0; $localOnly = 0
   foreach ($v in $State.repos.Values) {
+    if ($v.starredOnGitHub -ne $false) { $starred++ } else { $localOnly++ }
     switch ($v.decision) {
       'approved'  { $approved++ }
       'pending'   { if ($v.isSkillOrPlugin -or @($v.detectedKinds).Count -gt 0) { $pendingSkills++ } else { $pendingOther++ } }
@@ -715,7 +743,8 @@ function Show-AgyStarsCounts {
       'reference' { $ref++ }
     }
   }
-  Write-Host ("Total: {0} | Approved: {1} | Pending Skills: {2} | Pending Other: {3} | Skipped: {4} | Reference: {5}" -f $State.repos.Count, $approved, $pendingSkills, $pendingOther, $skipped, $ref) -ForegroundColor Cyan
+  $localPart = if ($localOnly -gt 0) { " | Local-only: $localOnly" } else { '' }
+  Write-Host ("GitHub Stars: {0}{1} | Approved: {2} | Pending Skills: {3} | Pending Other: {4} | Skipped: {5} | Reference: {6}" -f $starred, $localPart, $approved, $pendingSkills, $pendingOther, $skipped, $ref) -ForegroundColor Cyan
 }
 
 function agy-stars {
@@ -827,6 +856,8 @@ function agy-stars {
     'scan' {
       $installedIdx = Get-AgyInstalledIndex
       $newPendingSkills = @()
+      $seenKeys = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+      $removed = 0
       $cursor = $null
       $page = 0
       $fetched = 0
@@ -846,6 +877,7 @@ function agy-stars {
         foreach ($item in $nodes) {
           $full = [string]$item.nameWithOwner
           if (-not $full -or $full -notmatch $script:AgyStarsRepoRegex) { continue }
+          [void]$seenKeys.Add($full)
           $desc = if ($item.description) { [string]$item.description } else { '' }
           $pushed = if ($item.pushedAt) { [string]$item.pushedAt } else { $null }
           $html = if ($item.url) { [string]$item.url } else { "https://github.com/$full" }
@@ -871,6 +903,7 @@ function agy-stars {
             if ($e.installedInAgy -or $e.installMethod -ne 'reference' -or @($e.detectedKinds).Count -gt 0) {
               $e.isSkillOrPlugin = $true
             }
+            $e.starredOnGitHub = $true
           } else {
             $inAgy = Resolve-AgyInstalledStatus -Repo $full -Entry $null -Index $installedIdx
             $isSkill = ($markers.Count -gt 0 -or $inferredMethod -ne 'reference' -or [bool]$inAgy)
@@ -894,6 +927,15 @@ function agy-stars {
       foreach ($rk in @($state.repos.Keys)) {
         $re = $state.repos[$rk]
         $re.installedInAgy = Resolve-AgyInstalledStatus -Repo $rk -Entry $re -Index $installedIdx
+        if (-not $seenKeys.Contains($rk)) {
+          if ($re.installedInAgy -or $re.decision -eq 'approved') {
+            $re.starredOnGitHub = $false
+            $re.nodeId = $null
+          } else {
+            $state.repos.Remove($rk)
+            $removed++
+          }
+        }
       }
       if (-not $NoGitHubLists) {
         Sync-AgyGitHubLists -State $state -Headers $headers -DryRun:$DryRun
@@ -902,7 +944,8 @@ function agy-stars {
         $state.lastScanUtc = [DateTime]::UtcNow.ToString('o')
         Save-AgyStarsState $state
       }
-      Write-Host "Scanned $fetched starred repo(s) for $($state.githubUser)." -ForegroundColor Green
+      $rmNote = if ($removed -gt 0) { " ($removed unstarred removed)" } else { '' }
+      Write-Host "Scanned $fetched starred repo(s) for $($state.githubUser)$rmNote." -ForegroundColor Green
       Show-AgyStarsCounts $state
       if ($newPendingSkills.Count -gt 0) {
         Write-Host "Newly discovered skills/plugins in pending inbox (autoSync=false):" -ForegroundColor Yellow
