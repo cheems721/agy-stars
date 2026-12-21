@@ -12,6 +12,24 @@ let LOG_LINES = [];
 
 const $ = (id) => document.getElementById(id);
 
+const ICONS = {
+  star: '<path d="M12 2.5 14.9 8.4l6.5.9-4.7 4.6 1.1 6.5L12 17.3l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9L12 2.5Z"/>',
+  list: '<path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/>',
+  inbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/>',
+  layers: '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>',
+  refresh: '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>',
+  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  edit: '<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>',
+  trash: '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+  eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
+  external: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+};
+
+function icon(name, cls = 'ico') {
+  return `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+}
+
 function escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
@@ -230,19 +248,19 @@ function renderSidebarAndHeader() {
 
   const updBtn = $('btnUpdateAll');
   updBtn.hidden = updates === 0;
-  updBtn.textContent = `Update All (${updates})`;
+  updBtn.textContent = `Update ${updates} due`;
 
   const smartItems = [
-    ['all', 'All GitHub Stars', starred],
-    ['unlisted', 'Unlisted', unlisted],
-    ['installed', 'Installed in Antigravity', installed],
-    ['updates', 'Updates Due', updates],
+    ['all', 'All GitHub stars', starred, 'star'],
+    ['unlisted', 'Unlisted', unlisted, 'inbox'],
+    ['installed', 'Installed', installed, 'layers'],
+    ['updates', 'Updates due', updates, 'refresh'],
   ];
-  if (localOnly > 0) smartItems.push(['local', 'Local Only (not starred)', localOnly]);
+  if (localOnly > 0) smartItems.push(['local', 'Local only', localOnly, 'folder']);
 
-  $('smartViews').innerHTML = smartItems.map(([id, label, count]) => {
+  $('smartViews').innerHTML = smartItems.map(([id, label, count, ico]) => {
     const active = ACTIVE_VIEW.type === 'smart' && ACTIVE_VIEW.id === id;
-    return `<button type="button" class="nav-item ${active ? 'active' : ''}" data-smart="${id}"><span class="nav-label">${escapeHtml(label)}</span><span class="nav-count">${count}</span></button>`;
+    return `<button type="button" class="nav-item ${active ? 'active' : ''}" data-smart="${id}">${icon(ico, 'ico')}<span class="nav-label">${escapeHtml(label)}</span><span class="nav-count">${count}</span></button>`;
   }).join('');
   for (const b of $('smartViews').querySelectorAll('button')) {
     b.addEventListener('click', () => {
@@ -254,12 +272,12 @@ function renderSidebarAndHeader() {
 
   const lists = DATA?.githubLists?.lists || [];
   if (!lists.length) {
-    $('githubListsNav').innerHTML = `<p class="muted" style="padding:4px 8px">No GitHub Star Lists yet.</p>`;
+    $('githubListsNav').innerHTML = `<p class="muted" style="padding:4px 8px">No lists yet</p>`;
   } else {
     $('githubListsNav').innerHTML = lists.map((l) => {
       const active = ACTIVE_VIEW.type === 'list' && ACTIVE_VIEW.name === l.name;
-      const actions = l.isManaged ? '' : `<span class="nav-actions"><button type="button" class="icon-btn list-edit" data-list-id="${escapeHtml(l.id)}" title="Edit list">✎</button><button type="button" class="icon-btn danger list-del" data-list-id="${escapeHtml(l.id)}" data-list-name="${escapeHtml(l.name)}" title="Delete list">✕</button></span>`;
-      return `<div class="nav-row"><button type="button" class="nav-item ${active ? 'active' : ''}" data-list-name="${escapeHtml(l.name)}"><span class="nav-label">${escapeHtml(l.name)}</span><span class="nav-count">${l.items.length}</span></button>${actions}</div>`;
+      const actions = l.isManaged ? '' : `<span class="nav-actions"><button type="button" class="icon-btn list-edit" data-list-id="${escapeHtml(l.id)}" title="Edit list" aria-label="Edit ${escapeHtml(l.name)}">${icon('edit', 'ico-sm')}</button><button type="button" class="icon-btn danger list-del" data-list-id="${escapeHtml(l.id)}" data-list-name="${escapeHtml(l.name)}" title="Delete list" aria-label="Delete ${escapeHtml(l.name)}">${icon('trash', 'ico-sm')}</button></span>`;
+      return `<div class="nav-row"><button type="button" class="nav-item ${active ? 'active' : ''}" data-list-name="${escapeHtml(l.name)}">${icon('list', 'ico')}<span class="nav-label">${escapeHtml(l.name)}</span><span class="nav-count">${l.items.length}</span></button>${actions}</div>`;
     }).join('');
     for (const b of $('githubListsNav').querySelectorAll('.nav-item')) {
       b.addEventListener('click', () => {
@@ -296,22 +314,22 @@ function renderSidebarAndHeader() {
   }
 
   const listOpts = lists.map((l) => `<option value="${escapeHtml(l.name)}">${escapeHtml(l.name)}</option>`).join('');
-  $('bulkListSelect').innerHTML = `<option value="">Add to GitHub List…</option>${listOpts}`;
+  $('bulkListSelect').innerHTML = `<option value="">Add to GitHub list</option>${listOpts}`;
   $('addRepoList').innerHTML = `<option value="">None (leave unlisted)</option>${listOpts}`;
   $('scopeBanner').hidden = !DATA?.githubLists?.scopeRequired;
   const env = DATA?.env || {};
   const envIssues = [];
-  if (env.hasGitHubAuth === false) envIssues.push('GitHub CLI is not signed in — run <code>gh auth login</code> (or set <code>GITHUB_TOKEN</code>).');
-  if (env.hasAgyCli === false) envIssues.push('Antigravity CLI (<code>agy</code>) was not found on PATH — installing/toggling plugins requires it.');
+  if (env.hasGitHubAuth === false) envIssues.push('GitHub CLI is not signed in — run <code>gh auth login</code> or set <code>GITHUB_TOKEN</code>');
+  if (env.hasAgyCli === false) envIssues.push('Antigravity CLI (<code>agy</code>) was not found on PATH');
   $('envBanner').hidden = envIssues.length === 0;
-  if (envIssues.length) $('envBanner').innerHTML = envIssues.join(' ');
+  if (envIssues.length) $('envBanner').innerHTML = envIssues.join(' · ');
 
   const titleMap = {
-    all: ['All GitHub Stars', 'Your exact GitHub stars, read-only until you choose to group or install.'],
-    unlisted: ['Unlisted Stars', 'Stars that are not inside any GitHub Star List yet.'],
-    installed: ['Installed in Antigravity', 'Plugins and skills currently detected on this PC.'],
-    updates: ['Updates Due', 'Approved plugins & skills with newer commits on GitHub.'],
-    local: ['Local Only', 'Installed/approved locally even though they are not starred on GitHub.'],
+    all: ['All GitHub stars', 'Read-only scan of your starred repositories'],
+    unlisted: ['Unlisted', 'Stars not inside any GitHub Star List yet'],
+    installed: ['Installed', 'Plugins and skills detected on this PC'],
+    updates: ['Updates due', 'Approved plugins and skills with newer commits'],
+    local: ['Local only', 'Installed locally without a GitHub star'],
   };
   if (ACTIVE_VIEW.type === 'smart') {
     const [t, s] = titleMap[ACTIVE_VIEW.id] || ['Stars', ''];
@@ -322,6 +340,48 @@ function renderSidebarAndHeader() {
     $('activeViewTitle').textContent = ACTIVE_VIEW.name;
     $('activeViewSub').textContent = lObj?.description || 'GitHub Star List';
   }
+}
+
+function renderViewBreakdown(membership) {
+  const wrap = $('viewBreakdown');
+  if (!wrap) return;
+  const allEntries = Object.entries(DATA?.state?.repos || {});
+  const inView = allEntries.filter(([name, e]) => {
+    const lists = getRepoLists(name, e, membership);
+    if (ACTIVE_VIEW.type === 'smart') {
+      if (ACTIVE_VIEW.id === 'all') return isStarred(e);
+      if (ACTIVE_VIEW.id === 'unlisted') return isStarred(e) && lists.length === 0;
+      if (ACTIVE_VIEW.id === 'installed') return Boolean(e.installedInAgy);
+      if (ACTIVE_VIEW.id === 'updates') return isUpdateDue(e);
+      if (ACTIVE_VIEW.id === 'local') return !isStarred(e);
+    }
+    if (ACTIVE_VIEW.type === 'list') return lists.includes(ACTIVE_VIEW.name);
+    return true;
+  });
+  if (!inView.length) { wrap.hidden = true; return; }
+  wrap.hidden = false;
+  let dueCount = 0;
+  let instCount = 0;
+  let skillCount = 0;
+  let otherCount = 0;
+  for (const [, e] of inView) {
+    if (isUpdateDue(e)) dueCount++;
+    else if (e.installedInAgy) instCount++;
+    else if (isSkillRepo(e)) skillCount++;
+    else otherCount++;
+  }
+  const segs = [
+    ['seg-installed', 'ok', instCount, 'installed'],
+    ['seg-due', 'warn', dueCount, 'updates due'],
+    ['seg-skill', 'skill', skillCount, 'skills'],
+    ['seg-other', 'neutral', otherCount, 'other'],
+  ].filter(([, , n]) => n > 0);
+  $('breakdownBar').innerHTML = segs.map(([cls, , n, label]) =>
+    `<span class="${cls}" style="flex:${n} 1 0" title="${n} ${label}"></span>`
+  ).join('');
+  $('breakdownLegend').innerHTML = segs.map(([, dotCls, n, label]) =>
+    `<span class="legend-item"><span class="dot ${dotCls}"></span><span class="mono">${n}</span> ${label}</span>`
+  ).join('');
 }
 
 function syncSelectVisibleCheckbox(rows) {
@@ -339,7 +399,8 @@ function renderStars() {
   const totalRepos = Object.keys(DATA?.state?.repos || {}).length;
   const rows = getFilteredRows();
   const membership = buildListMembershipMap();
-  $('resultsMeta').textContent = `${rows.length} repo(s)`;
+  renderViewBreakdown(membership);
+  $('resultsMeta').textContent = `${rows.length} shown`;
   $('btnClearFilters').hidden = !($('searchInput').value.trim() || SKILL_FILTER !== 'all');
 
   const tableWrap = document.querySelector('.table-wrapper');
@@ -365,25 +426,24 @@ function renderStars() {
     const due = isUpdateDue(e);
     const lists = getRepoLists(name, e, membership);
 
-    const starChip = e.stargazerCount ? `<span class="chip">★ ${escapeHtml(formatStars(e.stargazerCount))}</span>` : '';
-    const langChip = e.language ? `<span class="chip">${escapeHtml(e.language)}</span>` : '';
+    const starMeta = e.stargazerCount ? `<span class="meta-item mono">${icon('star', 'ico-sm')}${escapeHtml(formatStars(e.stargazerCount))}</span>` : '';
+    const langMeta = e.language ? `<span class="meta-item">${escapeHtml(e.language)}</span>` : '';
     const starredRel = formatRelativeDate(e.starredAt);
     const updatedRel = formatRelativeDate(e.pushedAt);
-    const markers = (e.detectedKinds || []).slice(0, 3).map((m) => `<span class="badge ref">${escapeHtml(m)}</span>`).join('');
-    const listChips = lists.slice(0, 2).map((ln) => `<span class="badge neutral">${escapeHtml(ln)}</span>`).join('');
-    const extraLists = lists.length > 2 ? `<span class="badge neutral">+${lists.length - 2}</span>` : '';
+    const markers = (e.detectedKinds || []).slice(0, 3).map((m) => `<span class="tag">${escapeHtml(m)}</span>`).join('');
+    const listTags = lists.slice(0, 2).map((ln) => `<span class="tag-list">${escapeHtml(ln)}</span>`).join('');
+    const extraLists = lists.length > 2 ? `<span class="tag-list mono">+${lists.length - 2}</span>` : '';
     const notStarredHtml = !isStarred(e)
-      ? `<span class="badge warn">Not starred</span> <button type="button" class="btn tiny star-one" data-repo="${escapeHtml(name)}">★ Star</button>`
+      ? `<span class="tag-warn">Not starred</span> <button type="button" class="btn tiny star-one" data-repo="${escapeHtml(name)}">Star</button>`
       : '';
-    const updateBadge = due ? `<span class="badge warn">Update due</span>` : '';
-    const inAgyBadge = e.installedInAgy
-      ? `<span class="badge ok">${escapeHtml(e.installedInAgy)}</span>`
-      : `<span class="badge neutral">Not installed</span>`;
+    const statusDot = due ? 'warn' : (e.installedInAgy ? 'ok' : (isSkillRepo(e) ? 'skill' : 'neutral'));
+    const statusLabel = due ? `${e.installedInAgy || 'Approved'} (due)` : (e.installedInAgy || 'Not installed');
+    const statusHtml = `<span class="status-cell"><span class="dot ${statusDot}"></span><span class="${e.installedInAgy ? 'mono' : ''}">${escapeHtml(statusLabel)}</span></span>`;
 
     const primaryLabel = !e.installedInAgy ? 'Install' : (due ? 'Update' : 'Reinstall');
     const primaryClass = (!e.installedInAgy || due) ? 'primary' : '';
     const uninstallBtn = e.installedInAgy
-      ? `<button type="button" class="btn small danger uninstall-one" data-repo="${escapeHtml(name)}" title="Uninstall from Antigravity">✕</button>`
+      ? `<button type="button" class="icon-btn danger uninstall-one" data-repo="${escapeHtml(name)}" title="Uninstall from Antigravity" aria-label="Uninstall ${escapeHtml(name)}">${icon('trash', 'ico-sm')}</button>`
       : '';
 
     tr.innerHTML = `
@@ -391,21 +451,21 @@ function renderStars() {
       <td>
         <div class="repo-head">
           <button type="button" class="repo-btn preview-one" data-repo="${escapeHtml(name)}">${escapeHtml(name)}</button>
-          ${updateBadge}
+          <a class="ext-link" href="${escapeHtml(e.htmlUrl)}" target="_blank" rel="noopener noreferrer" title="Open on GitHub" aria-label="Open ${escapeHtml(name)} on GitHub">${icon('external', 'ico-sm')}</a>
           ${notStarredHtml}
         </div>
         <div class="repo-desc">${escapeHtml(e.description || 'No description')}</div>
         <div class="meta-row">
-          ${starChip}${langChip}${markers}${listChips}${extraLists}
+          ${starMeta}${langMeta}${markers}${listTags}${extraLists}
           ${starredRel ? `<span>Starred ${escapeHtml(starredRel)}</span>` : ''}
           ${updatedRel ? `<span>Updated ${escapeHtml(updatedRel)}</span>` : ''}
         </div>
       </td>
-      <td>${inAgyBadge}</td>
+      <td class="col-status">${statusHtml}</td>
       <td class="col-actions">
         <div class="row-actions">
           <button type="button" class="btn small ${primaryClass} install-one" data-repo="${escapeHtml(name)}">${primaryLabel}</button>
-          <button type="button" class="btn small preview-one" data-repo="${escapeHtml(name)}">Preview</button>
+          <button type="button" class="icon-btn preview-one" data-repo="${escapeHtml(name)}" title="Preview SKILL.md / README.md" aria-label="Preview ${escapeHtml(name)}">${icon('eye', 'ico-sm')}</button>
           ${uninstallBtn}
         </div>
       </td>`;
@@ -519,25 +579,24 @@ function renderPluginsTab() {
       return true;
     });
     if (g.kind === 'core' && !core.length && !q && !enabledOnly) {
-      html.push(`<div class="card"><h3><span>core (Always On)</span><span class="badge ok">0 plugin(s)</span></h3><p class="muted">No Core plugins configured yet. Click <strong>Edit Core</strong> to choose which plugins stay on when you reset.</p></div>`);
+      html.push(`<div class="card"><h3><span>core</span><span class="card-meta">0</span></h3><p class="muted">No Core plugins configured yet. Click Edit Core to choose which plugins stay enabled on reset.</p></div>`);
       continue;
     }
     if (!visible.length) continue;
-    const badgeCls = g.kind === 'core' ? 'ok' : (g.kind === 'custom' ? 'ref' : 'neutral');
-    const badgeTxt = g.kind === 'custom' ? `Custom · ${visible.length}` : `${visible.length} plugin(s)`;
+    const metaTxt = g.kind === 'custom' ? `Custom · ${visible.length}` : String(visible.length);
     const buttons = g.kind === 'core' || g.kind === 'other'
       ? ''
       : `<div class="row-gap">
-           <button type="button" class="btn small bundle-btn" data-bundle="${escapeHtml(g.name)}" data-enable="1">Enable All</button>
-           <button type="button" class="btn small bundle-btn" data-bundle="${escapeHtml(g.name)}" data-enable="0">Disable All</button>
+           <button type="button" class="btn small bundle-btn" data-bundle="${escapeHtml(g.name)}" data-enable="1">Enable all</button>
+           <button type="button" class="btn small bundle-btn" data-bundle="${escapeHtml(g.name)}" data-enable="0">Disable all</button>
            ${g.kind === 'custom' ? `<button type="button" class="btn small bundle-edit" data-bundle="${escapeHtml(g.name)}">Edit</button><button type="button" class="btn small danger bundle-del" data-bundle="${escapeHtml(g.name)}">Delete</button>` : ''}
          </div>`;
     const items = visible.map((n) => {
       const p = byName.get(n);
       const checked = p?.enabled ? 'checked' : '';
-      return `<div class="plugin-item"><span>${escapeHtml(n)} ${p?.version ? `<span class="muted">v${escapeHtml(p.version)}</span>` : ''}</span><input type="checkbox" class="plug-toggle" data-plugin="${escapeHtml(n)}" ${checked} ${p ? '' : 'disabled'} aria-label="Toggle ${escapeHtml(n)}" /></div>`;
+      return `<div class="plugin-item"><span>${escapeHtml(n)}${p?.version ? `<span class="plugin-ver">${escapeHtml(p.version)}</span>` : ''}</span><input type="checkbox" class="plug-toggle" data-plugin="${escapeHtml(n)}" ${checked} ${p ? '' : 'disabled'} aria-label="Toggle ${escapeHtml(n)}" /></div>`;
     }).join('');
-    html.push(`<div class="card"><h3><span>${escapeHtml(g.name)}</span><span class="badge ${badgeCls}">${badgeTxt}</span></h3>${buttons}<div class="plugin-list">${items}</div></div>`);
+    html.push(`<div class="card"><h3><span>${escapeHtml(g.name)}</span><span class="card-meta">${metaTxt}</span></h3>${buttons}<div class="plugin-list">${items}</div></div>`);
   }
   $('bundlesGrid').innerHTML = html.join('') || '<p class="empty">No matching plugins found.</p>';
 
@@ -752,7 +811,7 @@ $('btnAutoGroupPreview').addEventListener('click', () => withBusy($('btnAutoGrou
   const mode = selectedAutoGroupMode();
   const r = await api('/api/lists/autogroup', 'POST', { mode, dryRun: true });
   const lines = [`Mode: ${mode} | Planned moves: ${r.totalMoves}`];
-  for (const [k, v] of Object.entries(r.summary || {})) lines.push(`  • ${k}: ${v}`);
+  for (const [k, v] of Object.entries(r.summary || {})) lines.push(`  - ${k}: ${v}`);
   if (r.preview && r.preview.length) {
     lines.push('', ...r.preview.slice(0, 15).map((p) => `  ${p.repo} -> ${p.targetList}`));
     if (r.totalMoves > 15) lines.push(`  …and ${r.totalMoves - 15} more`);
@@ -857,6 +916,38 @@ document.addEventListener('keydown', (ev) => {
   }
 });
 
+let supportsDisplayTransition;
+function canTransitionDisplay() {
+  if (supportsDisplayTransition !== undefined) return supportsDisplayTransition;
+  if (!window.CSS?.supports?.('transition-behavior', 'allow-discrete') || !document.body) return false;
+  const probe = document.createElement('div');
+  probe.style.cssText = 'transition: display 1s allow-discrete !important; display: block;';
+  document.body.appendChild(probe);
+  getComputedStyle(probe).display;
+  probe.style.display = 'none';
+  supportsDisplayTransition = getComputedStyle(probe).display === 'block';
+  probe.remove();
+  return supportsDisplayTransition;
+}
+function supportsTopLayerExit() {
+  return window.CSS?.supports?.('overlay', 'auto') && canTransitionDisplay();
+}
+async function closeTopLayer(element) {
+  if (!supportsTopLayerExit()) {
+    element.setAttribute('data-closing', '');
+    const anims = element.getAnimations({ subtree: true });
+    if (anims.length > 0) {
+      await Promise.race([Promise.allSettled(anims.map((a) => a.finished)), new Promise((r) => setTimeout(r, 400))]);
+    }
+    if (!element.hasAttribute('data-closing')) return;
+    element.removeAttribute('data-closing');
+  }
+  element.close();
+}
+for (const d of document.querySelectorAll('dialog')) {
+  d.addEventListener('cancel', (ev) => { ev.preventDefault(); closeTopLayer(d); });
+}
+
 if (!('closedBy' in HTMLDialogElement.prototype)) {
   const outside = (e, d) => {
     const r = d.getBoundingClientRect();
@@ -865,8 +956,8 @@ if (!('closedBy' in HTMLDialogElement.prototype)) {
   for (const d of document.querySelectorAll('dialog[closedby="any"]')) {
     let downOutside = false;
     d.addEventListener('pointerdown', (e) => { downOutside = outside(e, d); });
-    d.addEventListener('pointerup', (e) => { if (downOutside && outside(e, d)) d.close(); });
+    d.addEventListener('pointerup', (e) => { if (downOutside && outside(e, d)) closeTopLayer(d); });
   }
 }
 
-api('/api/bootstrap').then((d) => { DATA = d; renderAll(); addLogs(['Connected to AgyStars v2 dashboard.']); }).catch((err) => toast(`Failed to load: ${err.message}`));
+api('/api/bootstrap').then((d) => { DATA = d; renderAll(); addLogs(['Connected to AgyStars dashboard']); }).catch((err) => toast(`Failed to load: ${err.message}`));

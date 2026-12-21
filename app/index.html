@@ -3,36 +3,48 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
   <meta name="agy-csrf" content="__AGY_CSRF_TOKEN__" />
-  <title>AgyStars — GitHub Stars &amp; Antigravity Plugins</title>
+  <title>AgyStars — GitHub Star Lists and Antigravity plugins</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <div class="logo" aria-hidden="true">★</div>
-      <div>
-        <h1>AgyStars</h1>
-        <p class="subtitle">Browse your GitHub Star Lists, preview skills, install &amp; toggle Antigravity plugins</p>
+      <svg class="brand-mark" viewBox="0 0 20 20" aria-hidden="true">
+        <path d="M10 2.5 12.1 7.6l5.4.4-4.1 3.5 1.3 5.3L10 14l-4.7 2.8 1.3-5.3L2.5 8l5.4-.4L10 2.5Z" />
+      </svg>
+      <div class="brand-text">
+        <h1 class="brand-name">AgyStars</h1>
+        <p class="subtitle">GitHub Star Lists and Antigravity plugins</p>
       </div>
     </div>
     <div class="topbar-actions">
-      <button type="button" class="btn primary" id="btnScan">Scan Stars</button>
-      <button type="button" class="btn" id="btnUpdateAll" hidden>Update All</button>
-      <button type="button" class="btn" id="btnOpenAutoGroup">Auto-Group…</button>
-      <button type="button" class="btn" id="btnOpenAdd">+ Add Repo</button>
+      <button type="button" class="btn primary" id="btnScan">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+        <span>Scan stars</span>
+      </button>
+      <button type="button" class="btn" id="btnUpdateAll" hidden>Update all</button>
+      <button type="button" class="btn" id="btnOpenAutoGroup">Auto-group</button>
+      <button type="button" class="btn" id="btnOpenAdd">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+        <span>Add repo</span>
+      </button>
     </div>
   </header>
   <div id="busyBar" class="busy-bar" aria-hidden="true"></div>
 
   <nav class="tabs" role="tablist" aria-label="Workspace sections">
-    <button type="button" role="tab" aria-selected="true" data-tab="stars" class="tab active">Stars &amp; Lists <span id="tabStarsCount" class="tab-badge">0</span></button>
-    <button type="button" role="tab" aria-selected="false" data-tab="plugins" class="tab">Antigravity Plugins <span id="tabPluginsCount" class="tab-badge">0</span></button>
-    <button type="button" role="tab" aria-selected="false" data-tab="settings" class="tab">Settings &amp; Schedule</button>
+    <button type="button" role="tab" aria-selected="true" data-tab="stars" class="tab active">Stars &amp; lists <span id="tabStarsCount" class="tab-count">0</span></button>
+    <button type="button" role="tab" aria-selected="false" data-tab="plugins" class="tab">Plugins <span id="tabPluginsCount" class="tab-count">0</span></button>
+    <button type="button" role="tab" aria-selected="false" data-tab="settings" class="tab">Settings</button>
   </nav>
 
   <div id="scopeBanner" class="banner warn" hidden>
-    <span><strong>GitHub Star Lists need one-time permission:</strong> run <code>gh auth refresh -s user</code> in your terminal, then click <strong>Scan Stars</strong>.</span>
+    <span><strong>Star Lists permission needed:</strong> run <code>gh auth refresh -s user</code> in your terminal, then click Scan stars</span>
   </div>
   <div id="envBanner" class="banner warn" hidden></div>
 
@@ -46,8 +58,8 @@
           </div>
           <div class="sidebar-group">
             <div class="sidebar-heading">
-              <span>GitHub Star Lists</span>
-              <button type="button" class="btn tiny" id="btnNewList">+ New</button>
+              <span>GitHub lists</span>
+              <button type="button" class="btn quiet-link" id="btnNewList">New</button>
             </div>
             <div id="githubListsNav" class="nav-list"></div>
           </div>
@@ -56,42 +68,49 @@
         <div class="stars-main">
           <div class="view-header">
             <div>
-              <h2 id="activeViewTitle">All GitHub Stars</h2>
+              <h2 id="activeViewTitle">All GitHub stars</h2>
               <p id="activeViewSub" class="muted"></p>
             </div>
-            <span id="resultsMeta" class="results-meta"></span>
+            <span id="resultsMeta" class="results-meta mono"></span>
+          </div>
+
+          <div id="viewBreakdown" class="breakdown" hidden>
+            <div id="breakdownBar" class="breakdown-track" role="img" aria-label="Repository breakdown in current view"></div>
+            <div id="breakdownLegend" class="breakdown-legend"></div>
           </div>
 
           <div class="controls">
             <label class="search-wrap">
-              <span class="sr-only">Search repos</span>
-              <input type="search" id="searchInput" placeholder="Search repo, description, language, or marker… (press /)" />
+              <span class="sr-only">Search repositories</span>
+              <svg class="ico search-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <input type="search" id="searchInput" placeholder="Search repositories" />
+              <kbd class="kbd search-kbd" aria-hidden="true">/</kbd>
             </label>
             <div class="seg-group" role="group" aria-label="Filter by type">
               <button type="button" class="seg-btn active" data-skill-filter="all">All</button>
-              <button type="button" class="seg-btn" data-skill-filter="skills">AI Skills</button>
-              <button type="button" class="seg-btn" data-skill-filter="other">Non-Skills</button>
+              <button type="button" class="seg-btn" data-skill-filter="skills">Skills</button>
+              <button type="button" class="seg-btn" data-skill-filter="other">Other</button>
             </div>
             <label class="inline-select">
-              <span class="sr-only">Sort</span>
+              <span class="sr-only">Sort repositories</span>
               <select id="sortSelect" aria-label="Sort repositories">
                 <option value="starred_desc">Recently starred</option>
                 <option value="starred_asc">Oldest starred</option>
-                <option value="stars_desc">Most stars (★)</option>
+                <option value="stars_desc">Most stars</option>
                 <option value="updated_desc">Recently updated</option>
-                <option value="name_asc">Name (A–Z)</option>
+                <option value="name_asc">Name A–Z</option>
               </select>
             </label>
             <button type="button" id="btnClearFilters" class="btn ghost small" hidden>Clear</button>
           </div>
 
           <div id="bulkBar" class="bulk-bar" hidden>
-            <strong id="bulkCount">0 selected</strong>
-            <button type="button" class="btn primary small" id="bulkInstall">Install / Update Selected</button>
+            <span id="bulkCount" class="bulk-count mono">0 selected</span>
+            <button type="button" class="btn primary small" id="bulkInstall">Install selected</button>
             <select id="bulkListSelect" aria-label="Add selected repos to GitHub Star List">
-              <option value="">Add to GitHub List…</option>
+              <option value="">Add to GitHub list</option>
             </select>
-            <button type="button" class="btn ghost small" id="bulkClear">Clear</button>
+            <button type="button" class="btn ghost small" id="bulkClear">Clear <kbd class="kbd">Esc</kbd></button>
           </div>
 
           <div tabindex="0" role="region" aria-labelledby="starsTableCaption" class="table-wrapper">
@@ -101,19 +120,20 @@
                 <tr>
                   <th class="col-check"><input type="checkbox" id="selectVisible" aria-label="Select all visible rows" /></th>
                   <th>Repository</th>
-                  <th>Antigravity</th>
+                  <th class="col-status">Antigravity</th>
                   <th class="col-actions">Actions</th>
                 </tr>
               </thead>
               <tbody id="starsBody"></tbody>
             </table>
           </div>
+
           <div id="welcomeState" class="welcome-card" hidden>
-            <h3>Welcome to AgyStars</h3>
-            <p class="muted">Click <strong>Scan My GitHub Stars</strong> to load your stars, real GitHub Star Lists, star counts, and see which repos are AI skills or plugins for Antigravity.</p>
-            <button type="button" class="btn primary" id="btnWelcomeScan">Scan My GitHub Stars</button>
+            <h3>No stars loaded yet</h3>
+            <p class="muted">Scan your GitHub account to load starred repositories, real GitHub Star Lists, star counts, and detect which repos are Antigravity skills or plugins.</p>
+            <button type="button" class="btn primary" id="btnWelcomeScan">Scan GitHub stars</button>
           </div>
-          <p id="emptyState" class="empty" hidden>No matching repositories in this view.</p>
+          <p id="emptyState" class="empty" hidden>No matching repositories</p>
         </div>
       </div>
     </section>
@@ -121,19 +141,20 @@
     <section id="tab-plugins" class="panel" hidden>
       <div class="section-head">
         <div>
-          <h2>Antigravity Plugins &amp; Bundles</h2>
-          <p class="muted">Keep only <strong>Core</strong> enabled globally and toggle bundles when you need them.</p>
+          <h2>Antigravity plugins</h2>
+          <p class="muted">Keep Core enabled globally and toggle bundles when needed</p>
         </div>
         <div class="row-gap">
           <button type="button" class="btn" id="btnEditCore">Edit Core</button>
-          <button type="button" class="btn" id="btnNewBundle">+ New Bundle</button>
+          <button type="button" class="btn" id="btnNewBundle">New bundle</button>
           <button type="button" class="btn primary" id="btnResetCore">Reset to Core</button>
         </div>
       </div>
       <div class="controls">
         <label class="search-wrap">
           <span class="sr-only">Search plugins</span>
-          <input type="search" id="pluginSearch" placeholder="Search plugins or bundle names…" />
+          <svg class="ico search-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <input type="search" id="pluginSearch" placeholder="Search plugins or bundles" />
         </label>
         <label class="inline-check">
           <input type="checkbox" id="pluginEnabledOnly" />
@@ -144,35 +165,41 @@
     </section>
 
     <section id="tab-settings" class="panel" hidden>
+      <div class="section-head">
+        <div>
+          <h2>Settings</h2>
+          <p class="muted">Configure optional chat summaries, daily sync, and local plugin reset behavior</p>
+        </div>
+      </div>
       <div class="settings-grid">
         <div class="card">
-          <h3>Dedicated Antigravity Chat</h3>
+          <h3>Dedicated Antigravity chat</h3>
           <p class="muted">Receive a summary whenever approved repos update on sync.</p>
           <label class="field">
             <span>Conversation ID</span>
-            <input type="text" id="settingChatId" placeholder="Paste conversation ID or click Load Chats" />
+            <input type="text" id="settingChatId" placeholder="Paste ID or load chats" />
           </label>
           <div class="row-gap">
-            <button type="button" class="btn" id="btnLoadChats">Load Chats</button>
+            <button type="button" class="btn" id="btnLoadChats">Load chats</button>
           </div>
           <pre id="chatsOutput" class="mini-pre" hidden></pre>
         </div>
 
         <div class="card">
-          <h3>Orchestration Guide Repo</h3>
-          <p class="muted">Local folder referenced in sync summaries.</p>
+          <h3>Docs repository</h3>
+          <p class="muted">Optional local folder path referenced in sync summaries.</p>
           <label class="field">
-            <span>Guide Path</span>
-            <input type="text" id="settingGuidePath" placeholder="Optional local docs folder path" />
+            <span>Guide path</span>
+            <input type="text" id="settingGuidePath" placeholder="Optional local folder path" />
           </label>
         </div>
 
         <div class="card">
-          <h3>Daily Auto-Sync Schedule</h3>
-          <p class="muted">Task Scheduler state: <strong id="scheduleStateLabel">Checking…</strong></p>
+          <h3>Daily schedule</h3>
+          <p class="muted">Task Scheduler state: <span id="scheduleStateLabel" class="mono">Checking</span></p>
           <label class="inline-check">
             <input type="checkbox" id="settingScheduleEnabled" />
-            <span>Enable daily background scan &amp; sync</span>
+            <span>Enable daily background scan and sync</span>
           </label>
           <label class="field">
             <span>Daily time (24h)</span>
@@ -181,16 +208,16 @@
         </div>
 
         <div class="card">
-          <h3>Actions &amp; App</h3>
-          <p class="muted">Last scan: <span id="lastScanLabel">—</span><br />Last sync: <span id="lastSyncLabel">—</span></p>
+          <h3>Sync behavior and app</h3>
+          <p class="muted">Last scan: <span id="lastScanLabel" class="mono">—</span><br />Last sync: <span id="lastSyncLabel" class="mono">—</span></p>
           <label class="inline-check">
             <input type="checkbox" id="settingAutoResetCore" />
-            <span>Auto-reset to Core plugins after install/update</span>
+            <span>Auto-reset to Core after install or update</span>
           </label>
           <div class="row-gap">
-            <button type="button" class="btn primary" id="btnSaveSettings">Save Settings</button>
-            <button type="button" class="btn" id="btnRefreshAll">Refresh Data</button>
-            <button type="button" class="btn danger" id="btnQuit">Quit App</button>
+            <button type="button" class="btn primary" id="btnSaveSettings">Save settings</button>
+            <button type="button" class="btn" id="btnRefreshAll">Refresh</button>
+            <button type="button" class="btn danger" id="btnQuit">Quit app</button>
           </div>
         </div>
       </div>
@@ -198,15 +225,15 @@
   </main>
 
   <details class="log-drawer" id="logDrawer">
-    <summary>Activity Log <span id="logBadge" class="badge neutral">0</span></summary>
-    <pre id="logOutput">Ready.</pre>
+    <summary>Activity log <span id="logBadge" class="tab-count">0</span></summary>
+    <pre id="logOutput">Ready</pre>
   </details>
 
   <dialog id="previewDialog" class="preview-dialog" closedby="any" aria-labelledby="previewTitle">
     <div class="preview-head">
       <div>
         <h1 id="previewTitle">Preview</h1>
-        <p id="previewMeta" class="muted"></p>
+        <p id="previewMeta" class="muted mono"></p>
       </div>
       <div class="row-gap">
         <a id="previewGitHubLink" class="btn small" href="#" target="_blank" rel="noopener noreferrer">Open on GitHub</a>
@@ -214,71 +241,71 @@
         <button type="button" class="btn small" id="previewCloseBtn">Close</button>
       </div>
     </div>
-    <div id="previewBody" class="preview-body">Loading…</div>
+    <div id="previewBody" class="preview-body">Loading</div>
   </dialog>
 
   <dialog id="autoGroupDialog" closedby="any" aria-labelledby="autoGroupTitle">
-    <h1 id="autoGroupTitle">Auto-Group GitHub Stars</h1>
-    <p class="muted">Scanning never modifies your GitHub lists. Use this only when you want AgyStars to organize stars into the <code>Antigravity - *</code> lists.</p>
-    <div class="dialog-form" style="margin-top:12px">
+    <h1 id="autoGroupTitle">Auto-group GitHub stars</h1>
+    <p class="muted">Scanning never modifies your GitHub lists. Use this only when you want AgyStars to place stars into the managed Antigravity lists.</p>
+    <div class="dialog-form" style="margin-top:16px">
       <label class="radio-card">
         <input type="radio" name="autoGroupMode" value="unlisted" checked />
         <div>
-          <strong>Only unlisted stars (Recommended)</strong>
-          <div class="muted">Leaves every repo already in your GitHub lists completely untouched.</div>
+          <strong>Only unlisted stars</strong>
+          <div class="muted">Leaves every repo already in your GitHub lists untouched</div>
         </div>
       </label>
       <label class="radio-card">
         <input type="radio" name="autoGroupMode" value="all" />
         <div>
           <strong>Group all stars into Antigravity lists</strong>
-          <div class="muted">Adds Antigravity managed lists while preserving your custom lists.</div>
+          <div class="muted">Adds managed lists while keeping your custom lists</div>
         </div>
       </label>
       <div id="autoGroupPreviewBox" class="mini-pre" hidden></div>
       <div class="dialog-actions">
         <button type="button" class="btn" id="btnAutoGroupCancel">Close</button>
-        <button type="button" class="btn" id="btnAutoGroupPreview">Preview Changes</button>
+        <button type="button" class="btn" id="btnAutoGroupPreview">Preview changes</button>
         <button type="button" class="btn primary" id="btnAutoGroupApply">Apply to GitHub</button>
       </div>
     </div>
   </dialog>
 
   <dialog id="bundleDialog" closedby="any" aria-labelledby="bundleDialogTitle">
-    <h1 id="bundleDialogTitle">New Custom Bundle</h1>
+    <h1 id="bundleDialogTitle">New custom bundle</h1>
     <form method="dialog" id="bundleForm" class="dialog-form">
       <label class="field">
         <span>Bundle name</span>
-        <input type="text" id="bundleNameInput" required maxlength="40" placeholder="e.g. Daily Stack" />
+        <input type="text" id="bundleNameInput" required maxlength="40" placeholder="Daily stack" />
       </label>
       <label class="field">
         <span>Filter plugins</span>
-        <input type="search" id="bundlePluginSearch" placeholder="Type to filter installed plugins…" />
+        <input type="search" id="bundlePluginSearch" placeholder="Filter installed plugins" />
       </label>
       <div id="bundlePluginPicker" class="plugin-picker"></div>
       <div class="dialog-actions">
         <button type="submit" value="cancel" class="btn">Cancel</button>
-        <button type="submit" value="save" class="btn primary">Save Bundle</button>
+        <button type="submit" value="save" class="btn primary">Save bundle</button>
       </div>
     </form>
   </dialog>
 
   <dialog id="addRepoDialog" closedby="any" aria-labelledby="addRepoTitle">
-    <h1 id="addRepoTitle">Add GitHub Repo</h1>
+    <h1 id="addRepoTitle">Add GitHub repository</h1>
     <form method="dialog" id="addRepoForm" class="dialog-form">
       <label class="field">
-        <span>GitHub repo (<code>owner/repo</code> or URL)</span>
-        <input type="text" id="addRepoInput" required autofocus placeholder="e.g. obra/superpowers" />
+        <span>Repository (owner/repo or URL)</span>
+        <input type="text" id="addRepoInput" required autofocus placeholder="owner/repo" />
       </label>
       <label class="field">
-        <span>Add to GitHub List (optional)</span>
+        <span>Add to GitHub list</span>
         <select id="addRepoList"><option value="">None (leave unlisted)</option></select>
       </label>
       <label class="inline-check"><input type="checkbox" id="addRepoStar" checked /><span>Star on GitHub</span></label>
-      <label class="inline-check"><input type="checkbox" id="addRepoInstall" /><span>Install into Antigravity right away</span></label>
+      <label class="inline-check"><input type="checkbox" id="addRepoInstall" /><span>Install into Antigravity now</span></label>
       <div class="dialog-actions">
         <button type="submit" value="cancel" class="btn">Cancel</button>
-        <button type="submit" value="save" class="btn primary">Add Repo</button>
+        <button type="submit" value="save" class="btn primary">Add repo</button>
       </div>
     </form>
   </dialog>
@@ -288,16 +315,16 @@
     <form method="dialog" id="newListForm" class="dialog-form">
       <label class="field">
         <span>List name</span>
-        <input type="text" id="newListName" required autofocus placeholder="e.g. Antigravity - Robotics" />
+        <input type="text" id="newListName" required autofocus placeholder="Design tools" />
       </label>
       <label class="field">
-        <span>Description (optional)</span>
-        <input type="text" id="newListDesc" placeholder="Short note about what goes in this list" />
+        <span>Description</span>
+        <input type="text" id="newListDesc" placeholder="Optional note" />
       </label>
-      <label class="inline-check"><input type="checkbox" id="newListPrivate" /><span>Make list private</span></label>
+      <label class="inline-check"><input type="checkbox" id="newListPrivate" /><span>Private list</span></label>
       <div class="dialog-actions">
         <button type="submit" value="cancel" class="btn">Cancel</button>
-        <button type="submit" value="create" class="btn primary">Create List</button>
+        <button type="submit" value="create" class="btn primary">Create list</button>
       </div>
     </form>
   </dialog>
@@ -312,13 +339,13 @@
         <input type="text" id="editListName" required autofocus />
       </label>
       <label class="field">
-        <span>Description (optional)</span>
-        <input type="text" id="editListDesc" placeholder="Short note about what goes in this list" />
+        <span>Description</span>
+        <input type="text" id="editListDesc" placeholder="Optional note" />
       </label>
-      <label class="inline-check"><input type="checkbox" id="editListPrivate" /><span>Make list private</span></label>
+      <label class="inline-check"><input type="checkbox" id="editListPrivate" /><span>Private list</span></label>
       <div class="dialog-actions">
         <button type="submit" value="cancel" class="btn">Cancel</button>
-        <button type="submit" value="save" class="btn primary">Save Changes</button>
+        <button type="submit" value="save" class="btn primary">Save changes</button>
       </div>
     </form>
   </dialog>
