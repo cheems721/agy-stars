@@ -69,3 +69,5 @@ New installs start empty with your GitHub login detected from `gh` and **Auto-re
 - `install.ps1` — Copies the app + CLI and wires PowerShell profiles
 
 Licensed under the [MIT License](LICENSE).
+
+Built with Google Antigravity.
