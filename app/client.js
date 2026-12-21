@@ -5,6 +5,7 @@ let ACTIVE_VIEW = { type: 'smart', id: 'all' };
 let SKILL_FILTER = 'all';
 let BUSY_COUNT = 0;
 let PREVIEW_REPO = '';
+let BUNDLE_DIALOG_MODE = 'bundle';
 let BUNDLE_SELECTED = new Set();
 const SELECTED = new Set();
 let LOG_LINES = [];
@@ -298,6 +299,12 @@ function renderSidebarAndHeader() {
   $('bulkListSelect').innerHTML = `<option value="">Add to GitHub List…</option>${listOpts}`;
   $('addRepoList').innerHTML = `<option value="">None (leave unlisted)</option>${listOpts}`;
   $('scopeBanner').hidden = !DATA?.githubLists?.scopeRequired;
+  const env = DATA?.env || {};
+  const envIssues = [];
+  if (env.hasGitHubAuth === false) envIssues.push('GitHub CLI is not signed in — run <code>gh auth login</code> (or set <code>GITHUB_TOKEN</code>).');
+  if (env.hasAgyCli === false) envIssues.push('Antigravity CLI (<code>agy</code>) was not found on PATH — installing/toggling plugins requires it.');
+  $('envBanner').hidden = envIssues.length === 0;
+  if (envIssues.length) $('envBanner').innerHTML = envIssues.join(' ');
 
   const titleMap = {
     all: ['All GitHub Stars', 'Your exact GitHub stars, read-only until you choose to group or install.'],
@@ -329,10 +336,23 @@ function renderStars() {
   for (const k of [...SELECTED]) {
     if (!Object.prototype.hasOwnProperty.call(DATA?.state?.repos || {}, k)) SELECTED.delete(k);
   }
+  const totalRepos = Object.keys(DATA?.state?.repos || {}).length;
   const rows = getFilteredRows();
   const membership = buildListMembershipMap();
   $('resultsMeta').textContent = `${rows.length} repo(s)`;
   $('btnClearFilters').hidden = !($('searchInput').value.trim() || SKILL_FILTER !== 'all');
+
+  const tableWrap = document.querySelector('.table-wrapper');
+  const welcome = $('welcomeState');
+  if (totalRepos === 0) {
+    if (welcome) welcome.hidden = false;
+    if (tableWrap) tableWrap.hidden = true;
+    $('emptyState').hidden = true;
+    renderBulkBar();
+    return;
+  }
+  if (welcome) welcome.hidden = true;
+  if (tableWrap) tableWrap.hidden = false;
 
   const tbody = $('starsBody');
   tbody.innerHTML = '';
@@ -482,7 +502,9 @@ function renderPluginsTab() {
   const grouped = [
     { name: 'core (Always On)', list: core, kind: 'core' },
     ...Object.entries(customBundles).map(([k, arr]) => ({ name: k, list: arr, kind: 'custom' })),
-    ...Object.entries(bundles).map(([k, arr]) => ({ name: k, list: arr, kind: 'builtin' })),
+    ...Object.entries(bundles)
+      .filter(([, arr]) => arr.some((n) => byName.has(n)))
+      .map(([k, arr]) => ({ name: k, list: arr, kind: 'builtin' })),
   ];
   const assigned = new Set(grouped.flatMap((g) => g.list));
   const others = plugins.map((p) => p.name).filter((n) => !assigned.has(n));
@@ -496,6 +518,10 @@ function renderPluginsTab() {
       if (q && !g.name.toLowerCase().includes(q) && !n.toLowerCase().includes(q)) return false;
       return true;
     });
+    if (g.kind === 'core' && !core.length && !q && !enabledOnly) {
+      html.push(`<div class="card"><h3><span>core (Always On)</span><span class="badge ok">0 plugin(s)</span></h3><p class="muted">No Core plugins configured yet. Click <strong>Edit Core</strong> to choose which plugins stay on when you reset.</p></div>`);
+      continue;
+    }
     if (!visible.length) continue;
     const badgeCls = g.kind === 'core' ? 'ok' : (g.kind === 'custom' ? 'ref' : 'neutral');
     const badgeTxt = g.kind === 'custom' ? `Custom · ${visible.length}` : `${visible.length} plugin(s)`;
@@ -554,12 +580,24 @@ function renderBundlePluginPicker() {
   }
 }
 
-function openBundleDialog(existingName = '') {
-  const custom = DATA?.pluginsData?.customBundles || {};
-  $('bundleDialogTitle').textContent = existingName ? `Edit Bundle: ${existingName}` : 'New Custom Bundle';
-  $('bundleNameInput').value = existingName;
+function openBundleDialog(existingName = '', mode = 'bundle') {
+  BUNDLE_DIALOG_MODE = mode;
+  const nameField = $('bundleNameInput').closest('.field');
+  if (mode === 'core') {
+    $('bundleDialogTitle').textContent = 'Edit Core Plugins';
+    $('bundleNameInput').value = 'core';
+    $('bundleNameInput').required = false;
+    if (nameField) nameField.hidden = true;
+    BUNDLE_SELECTED = new Set(DATA?.pluginsData?.core || []);
+  } else {
+    const custom = DATA?.pluginsData?.customBundles || {};
+    $('bundleDialogTitle').textContent = existingName ? `Edit Bundle: ${existingName}` : 'New Custom Bundle';
+    $('bundleNameInput').value = existingName;
+    $('bundleNameInput').required = true;
+    if (nameField) nameField.hidden = false;
+    BUNDLE_SELECTED = new Set(existingName && custom[existingName] ? custom[existingName] : []);
+  }
   $('bundlePluginSearch').value = '';
-  BUNDLE_SELECTED = new Set(existingName && custom[existingName] ? custom[existingName] : []);
   renderBundlePluginPicker();
   $('bundleDialog').showModal();
 }
@@ -567,6 +605,7 @@ function openBundleDialog(existingName = '') {
 function renderSettingsTab() {
   $('settingChatId').value = DATA.state.chatId || '';
   $('settingGuidePath').value = DATA.state.guidePath || '';
+  $('settingAutoResetCore').checked = Boolean(DATA.state.autoResetCore);
   $('scheduleStateLabel').textContent = DATA.scheduleState || 'Not scheduled';
   $('settingScheduleEnabled').checked = DATA.scheduleState !== 'Not scheduled';
   $('lastScanLabel').textContent = DATA.state.lastScanUtc ? new Date(DATA.state.lastScanUtc).toLocaleString() : 'Never';
@@ -639,6 +678,7 @@ $('btnScan').addEventListener('click', () => withBusy($('btnScan'), async () => 
   await api('/api/scan', 'POST', {});
   toast('Scan complete.');
 }));
+$('btnWelcomeScan').addEventListener('click', () => $('btnScan').click());
 $('btnUpdateAll').addEventListener('click', () => withBusy($('btnUpdateAll'), async () => {
   toast('Updating all due plugins & skills…');
   const r = await api('/api/sync', 'POST', { dryRun: false });
@@ -649,10 +689,14 @@ $('btnUpdateAll').addEventListener('click', () => withBusy($('btnUpdateAll'), as
     toast(`Updated ${r.updated?.length || 0} repo(s).`);
   }
 }));
-$('btnResetCore').addEventListener('click', () => withBusy($('btnResetCore'), async () => {
-  await api('/api/plugins/toggle', 'POST', { resetCore: true });
-  toast('Reset to Core plugins.');
-}));
+$('btnResetCore').addEventListener('click', () => {
+  if (!(DATA?.pluginsData?.core || []).length) { openBundleDialog('', 'core'); return; }
+  withBusy($('btnResetCore'), async () => {
+    await api('/api/plugins/toggle', 'POST', { resetCore: true });
+    toast('Reset to Core plugins.');
+  });
+});
+$('btnEditCore').addEventListener('click', () => openBundleDialog('', 'core'));
 $('pluginSearch').addEventListener('input', renderPluginsTab);
 $('pluginEnabledOnly').addEventListener('change', renderPluginsTab);
 $('btnNewBundle').addEventListener('click', () => openBundleDialog(''));
@@ -666,6 +710,7 @@ $('btnSaveSettings').addEventListener('click', () => withBusy($('btnSaveSettings
   await api('/api/settings', 'POST', {
     chatId: $('settingChatId').value,
     guidePath: $('settingGuidePath').value,
+    autoResetCore: $('settingAutoResetCore').checked,
     scheduleEnabled: $('settingScheduleEnabled').checked,
     dailyAt: $('settingDailyAt').value || '09:30',
   });
@@ -783,8 +828,15 @@ bundleDlg.addEventListener('close', () => {
   const val = bundleDlg.returnValue;
   bundleDlg.returnValue = '';
   if (val !== 'save') return;
-  const name = $('bundleNameInput').value.trim();
   const plugins = [...BUNDLE_SELECTED];
+  if (BUNDLE_DIALOG_MODE === 'core') {
+    withBusy($('btnEditCore'), async () => {
+      await api('/api/core/save', 'POST', { plugins });
+      toast(`Saved Core plugins (${plugins.length})`);
+    });
+    return;
+  }
+  const name = $('bundleNameInput').value.trim();
   if (!name || !plugins.length) return;
   withBusy($('btnNewBundle'), async () => {
     await api('/api/bundles/save', 'POST', { name, plugins });

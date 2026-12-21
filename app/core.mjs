@@ -12,13 +12,13 @@ export const STATE_PATH = path.join(CONFIG_DIR, 'star-sync-state.json');
 export const SKILLS_JSON_PATH = path.join(CONFIG_DIR, 'skills.json');
 export const PLUGINS_DIR = path.join(CONFIG_DIR, 'plugins');
 export const SKILLS_DIR = path.join(CONFIG_DIR, 'skills');
-export const DEFAULT_GUIDE = path.join(HOME_DIR, '.gemini', 'antigravity', 'scratch', 'antigravity-orchestration-guide');
+export const DEFAULT_GUIDE = '';
 export const TASK_NAME = 'Antigravity-Star-Sync';
 export const REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 export const PROMPT_PREFIX = 'Use agy-fast (batch_search, apply_edits, run_checks) FIRST for all reads, edits, and checks.';
 
-export const CORE_PLUGINS = ['agy-fast', 'context7', 'gdocs', 'gdrive', 'browse', 'impeccable'];
-export const KEEP_EXCLUDES = ['design-taste-frontend', 'remotion-best-practices', 'video-use'];
+export const CORE_PLUGINS = [];
+export const KEEP_EXCLUDES = [];
 export const MARKERS = ['plugin.json', '.claude-plugin', '.antigravity-plugin', 'SKILL.md', 'skills', 'hooks.json', 'mcp.json', 'mcp_config.json'];
 export const MANAGED_LISTS = {
   'Antigravity - Installed': 'Approved & installed Antigravity plugins/skills',
@@ -96,7 +96,12 @@ export function findKeyCI(obj, name) {
 
 export function readState() {
   if (!fs.existsSync(STATE_PATH)) {
-    return { version: 2, githubUser: 'cheems721', chatId: '', guidePath: DEFAULT_GUIDE, lastScanUtc: null, lastSyncUtc: null, customBundles: {}, repos: {} };
+    return {
+      version: 2, githubUser: '', chatId: '', guidePath: DEFAULT_GUIDE,
+      lastScanUtc: null, lastSyncUtc: null,
+      corePlugins: [], autoResetCore: false, keepExcludes: [],
+      customBundles: {}, repos: {},
+    };
   }
   const raw = JSON.parse(fs.readFileSync(STATE_PATH, 'utf8'));
   const repos = {};
@@ -133,11 +138,14 @@ export function readState() {
   }
   return {
     version: raw.version || 2,
-    githubUser: raw.githubUser || 'cheems721',
-    chatId: raw.chatId || '',
-    guidePath: raw.guidePath || DEFAULT_GUIDE,
+    githubUser: String(raw.githubUser || ''),
+    chatId: String(raw.chatId || ''),
+    guidePath: String(raw.guidePath || DEFAULT_GUIDE),
     lastScanUtc: raw.lastScanUtc ?? null,
     lastSyncUtc: raw.lastSyncUtc ?? null,
+    corePlugins: Array.isArray(raw.corePlugins) ? raw.corePlugins.map(String).filter(Boolean) : [],
+    autoResetCore: Boolean(raw.autoResetCore),
+    keepExcludes: Array.isArray(raw.keepExcludes) ? raw.keepExcludes.map(String).filter(Boolean) : [],
     customBundles,
     repos,
   };
@@ -293,10 +301,18 @@ export function resolveInstalledStatus(repo, entry, idx) {
   return '';
 }
 
+export async function checkEnvironment() {
+  const [token, agyRes] = await Promise.all([
+    getGitHubToken(),
+    runCmd('agy', ['--version'], 10000),
+  ]);
+  return { hasGitHubAuth: Boolean(token), hasAgyCli: agyRes.code === 0 };
+}
+
 export async function scanStars(state) {
   const logs = [];
   const idx = await getInstalledIndex();
-  const q = 'query($after: String) { viewer { starredRepositories(first: 50, after: $after, orderBy: { field: STARRED_AT, direction: DESC }) { totalCount pageInfo { hasNextPage endCursor } edges { starredAt node { id nameWithOwner description pushedAt url stargazerCount primaryLanguage { name } object(expression: "HEAD:") { ... on Tree { entries { name } } } } } } } }';
+  const q = 'query($after: String) { viewer { login starredRepositories(first: 50, after: $after, orderBy: { field: STARRED_AT, direction: DESC }) { totalCount pageInfo { hasNextPage endCursor } edges { starredAt node { id nameWithOwner description pushedAt url stargazerCount primaryLanguage { name } object(expression: "HEAD:") { ... on Tree { entries { name } } } } } } } }';
   let cursor = null;
   let scanned = 0;
   let added = 0;
@@ -305,6 +321,7 @@ export async function scanStars(state) {
   for (let page = 0; page < 20; page++) {
     const sr = await ghGraphQL(q, cursor ? { after: cursor } : {});
     if (!sr.ok) return { ok: false, scopeRequired: sr.scopeRequired, error: sr.error, logs };
+    if (sr.data?.viewer?.login) state.githubUser = String(sr.data.viewer.login);
     const conn = sr.data.viewer.starredRepositories;
     for (const edge of conn.edges || []) {
       const item = edge?.node;
@@ -852,36 +869,44 @@ export async function installRepo(repo, entry) {
   return { ok: false, log: `Unsupported install method: ${method}` };
 }
 
-export async function resetToCore() {
+export async function resetToCore(corePlugins = []) {
+  const list = Array.isArray(corePlugins) ? corePlugins.filter(Boolean) : [];
+  if (!list.length) return 'No core plugins configured — skipped reset.';
   const pl = await runCmd('agy', ['plugin', 'list'], 20000);
+  const installed = new Set();
   const enabled = [];
   for (const line of pl.stdout.split(/\r?\n/)) {
-    const m = line.match(/^-\s+(\S+)\s+\(enabled/i);
-    if (m) enabled.push(m[1]);
+    const m = line.match(/^-\s+(\S+)\s+\((enabled|disabled)/i);
+    if (m) {
+      installed.add(m[1]);
+      if (m[2].toLowerCase() === 'enabled') enabled.push(m[1]);
+    }
   }
-  for (const p of enabled) { if (!CORE_PLUGINS.includes(p)) await runCmd('agy', ['plugin', 'disable', p], 20000); }
-  for (const p of CORE_PLUGINS) { if (!enabled.includes(p)) await runCmd('agy', ['plugin', 'enable', p], 20000); }
+  for (const p of enabled) { if (!list.includes(p)) await runCmd('agy', ['plugin', 'disable', p], 20000); }
+  for (const p of list) { if (installed.has(p) && !enabled.includes(p)) await runCmd('agy', ['plugin', 'enable', p], 20000); }
   const mcp = await runCmd('agy', ['mcp', 'list'], 15000);
   if (mcp.stdout.split(/\r?\n/).some((l) => /(^|\s)rea(\s|:|$)/.test(l) && !/disabled/i.test(l))) {
     await runCmd('agy', ['mcp', 'disable', 'rea'], 15000);
   }
-  return `Reset to core: ${CORE_PLUGINS.join(', ')}`;
+  return `Reset to core: ${list.join(', ')}`;
 }
 
-export function ensureSkillsJson() {
+export function ensureSkillsJson(keepExcludes = []) {
+  const reqList = Array.isArray(keepExcludes) ? keepExcludes.filter(Boolean) : [];
+  if (!reqList.length) return [];
   let obj = {};
   if (fs.existsSync(SKILLS_JSON_PATH)) {
     try { obj = JSON.parse(fs.readFileSync(SKILLS_JSON_PATH, 'utf8')); } catch { obj = {}; }
   }
   const ex = new Set((Array.isArray(obj.exclude) ? obj.exclude : []).map(String).filter((s) => s && s !== 'reverse-engineer-anything'));
-  for (const req of KEEP_EXCLUDES) ex.add(req);
+  for (const req of reqList) ex.add(req);
   obj.exclude = [...ex];
   fs.mkdirSync(CONFIG_DIR, { recursive: true });
   fs.writeFileSync(SKILLS_JSON_PATH, JSON.stringify(obj, null, 2), 'utf8');
   return obj.exclude;
 }
 
-export async function getPluginsAndBundles(customBundles = {}) {
+export async function getPluginsAndBundles(customBundles = {}, corePlugins = []) {
   const pl = await runCmd('agy', ['plugin', 'list'], 20000);
   const plugins = [];
   let cur = null;
@@ -894,11 +919,11 @@ export async function getPluginsAndBundles(customBundles = {}) {
       cur.components = line.replace(/^\s*Components:\s*/, '').trim();
     }
   }
-  return { core: CORE_PLUGINS, bundles: BUNDLES, customBundles, plugins };
+  return { core: Array.isArray(corePlugins) ? corePlugins : [], bundles: BUNDLES, customBundles, plugins };
 }
 
-export async function togglePlugins({ plugin, bundle, enable, resetCore, customBundles = {} }) {
-  if (resetCore) return { ok: true, message: await resetToCore() };
+export async function togglePlugins({ plugin, bundle, enable, resetCore, customBundles = {}, corePlugins = [] }) {
+  if (resetCore) return { ok: true, message: await resetToCore(corePlugins) };
   if (bundle) {
     const list = Object.prototype.hasOwnProperty.call(customBundles, bundle)
       ? customBundles[bundle]

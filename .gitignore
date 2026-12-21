@@ -1,6 +1,7 @@
 star-sync-state.json
+*.log
+node_modules/
 .env
 .env.*
-*.backup
 .DS_Store
 Thumbs.db

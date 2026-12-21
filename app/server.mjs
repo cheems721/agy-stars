@@ -5,8 +5,8 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import {
-  REPO_RE, PROMPT_PREFIX, CORE_PLUGINS, KEEP_EXCLUDES, MANAGED_LISTS, BUNDLES,
-  normalizeIsoUtc, isUpdateDue,
+  REPO_RE, PROMPT_PREFIX, MANAGED_LISTS, BUNDLES,
+  normalizeIsoUtc, isUpdateDue, checkEnvironment,
   readState, saveState, findKeyCI, inferMethod, getInstalledIndex, resolveInstalledStatus,
   scanStars, fetchGitHubLists, createGitHubList, updateGitHubList, deleteGitHubList,
   setRepoStarred, fetchRepoPreview, applyAutoGroup, assignReposToGitHubList, ghRest,
@@ -25,6 +25,7 @@ const CACHE = {
   ghLists: null,
   pluginsData: null,
   scheduleState: null,
+  envCheck: null,
   readme: new Map(),
 };
 const README_TTL_MS = 10 * 60 * 1000;
@@ -55,28 +56,35 @@ function isLoopbackHost(req) {
   return /^127\.0\.0\.1(:\d+)?$/.test(host) || /^localhost(:\d+)?$/.test(host);
 }
 
-async function getCachedBootstrap(state, { refreshLists = false, refreshPlugins = false, refreshSchedule = false } = {}) {
+async function getCachedBootstrap(state, { refreshLists = false, refreshPlugins = false, refreshSchedule = false, refreshEnv = false } = {}) {
   const st = state || readState();
   const tasks = [];
   if (refreshLists || !CACHE.ghLists) {
     tasks.push(fetchGitHubLists().then((r) => { CACHE.ghLists = r; }));
   }
   if (refreshPlugins || !CACHE.pluginsData) {
-    tasks.push(getPluginsAndBundles(st.customBundles).then((r) => { CACHE.pluginsData = r; }));
+    tasks.push(getPluginsAndBundles(st.customBundles, st.corePlugins).then((r) => { CACHE.pluginsData = r; }));
   }
   if (refreshSchedule || !CACHE.scheduleState) {
     tasks.push(getScheduleStatus().then((r) => { CACHE.scheduleState = r; }));
   }
+  if (refreshEnv || !CACHE.envCheck) {
+    tasks.push(checkEnvironment().then((r) => { CACHE.envCheck = r; }));
+  }
   if (tasks.length) await Promise.all(tasks);
-  if (CACHE.pluginsData) CACHE.pluginsData.customBundles = st.customBundles || {};
+  if (CACHE.pluginsData) {
+    CACHE.pluginsData.customBundles = st.customBundles || {};
+    CACHE.pluginsData.core = st.corePlugins || [];
+  }
   return {
     state: st,
+    env: CACHE.envCheck,
     managedLists: MANAGED_LISTS,
     githubLists: CACHE.ghLists,
     pluginsData: CACHE.pluginsData,
     scheduleState: CACHE.scheduleState,
-    corePlugins: CORE_PLUGINS,
-    keepExcludes: KEEP_EXCLUDES,
+    corePlugins: st.corePlugins || [],
+    keepExcludes: st.keepExcludes || [],
   };
 }
 
@@ -109,7 +117,7 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && p === '/api/bootstrap') {
       const force = url.searchParams.get('refresh') === '1';
-      return sendJson(res, 200, await getCachedBootstrap(null, { refreshLists: force, refreshPlugins: force, refreshSchedule: force }));
+      return sendJson(res, 200, await getCachedBootstrap(null, { refreshLists: force, refreshPlugins: force, refreshSchedule: force, refreshEnv: force }));
     }
     if (req.method === 'GET' && p === '/api/conversations') {
       return sendJson(res, 200, await getConversations());
@@ -195,8 +203,8 @@ const server = http.createServer(async (req, res) => {
           logs.push(`${key}: ${ir.ok ? 'Installed OK' : 'FAILED'} ${ir.log}`);
           if (ir.ok) {
             state.repos[key].lastSyncedPushedAt = normalizeIsoUtc(state.repos[key].pushedAt) || new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
-            logs.push(await resetToCore());
-            ensureSkillsJson();
+            if (state.autoResetCore && state.corePlugins.length > 0) logs.push(await resetToCore(state.corePlugins));
+            if (state.keepExcludes.length > 0) ensureSkillsJson(state.keepExcludes);
             refreshPlugins = true;
           }
         }
@@ -269,8 +277,8 @@ const server = http.createServer(async (req, res) => {
           }
         }
         if (installed.length > 0) {
-          logs.push(await resetToCore());
-          ensureSkillsJson();
+          if (state.autoResetCore && state.corePlugins.length > 0) logs.push(await resetToCore(state.corePlugins));
+          if (state.keepExcludes.length > 0) ensureSkillsJson(state.keepExcludes);
           const idx = await getInstalledIndex();
           for (const k of installed) state.repos[k].installedInAgy = resolveInstalledStatus(k, state.repos[k], idx);
           state.lastSyncUtc = new Date().toISOString();
@@ -335,15 +343,16 @@ const server = http.createServer(async (req, res) => {
         }
         if (!updated.length && !failed.length) logs.push('All approved autoSync repos are up to date.');
         if (!dryRun && updated.length > 0) {
-          logs.push(await resetToCore());
-          ensureSkillsJson();
+          if (state.autoResetCore && state.corePlugins.length > 0) logs.push(await resetToCore(state.corePlugins));
+          if (state.keepExcludes.length > 0) ensureSkillsJson(state.keepExcludes);
           state.lastSyncUtc = new Date().toISOString();
           saveState(state);
         } else if (dryRun) {
-          logs.push(`[DRY-RUN] Would reset to core: ${CORE_PLUGINS.join(', ')}`);
-          logs.push(`[DRY-RUN] Would preserve skills.json excludes: ${KEEP_EXCLUDES.join(', ')}`);
+          if (state.autoResetCore && state.corePlugins.length > 0) logs.push(`[DRY-RUN] Would reset to core: ${state.corePlugins.join(', ')}`);
+          if (state.keepExcludes.length > 0) logs.push(`[DRY-RUN] Would preserve skills.json excludes: ${state.keepExcludes.join(', ')}`);
         }
-        const prompt = `${PROMPT_PREFIX} agy-stars sync summary: updated=[${updated.length ? updated.join(', ') : 'none'}]; failed=[${failed.length ? failed.map((f) => f.repo).join(', ') : 'none'}]; pending=${pendingCount}; guidePath=${state.guidePath}. Review updates and update README.md only if needed.`;
+        const guidePart = state.guidePath ? `; guidePath=${state.guidePath}` : '';
+        const prompt = `${PROMPT_PREFIX} agy-stars sync summary: updated=[${updated.length ? updated.join(', ') : 'none'}]; failed=[${failed.length ? failed.map((f) => f.repo).join(', ') : 'none'}]; pending=${pendingCount}${guidePart}. Review updates and update README.md only if needed.`;
         if (!dryRun && updated.length > 0 && state.chatId) {
           const nr = await notifyChat(state.chatId, prompt);
           logs.push(nr.ok ? 'Notified dedicated Antigravity chat.' : `Chat notify: ${nr.log}`);
@@ -430,8 +439,17 @@ const server = http.createServer(async (req, res) => {
         saveState(state);
         return sendJson(res, 200, { ok: true, logs: [`Deleted custom bundle "${name}".`], bootstrap: await getCachedBootstrap(state) });
       }
+      if (p === '/api/core/save') {
+        const plugins = Array.isArray(body.plugins) ? [...new Set(body.plugins.map(String).filter((x) => /^[A-Za-z0-9._-]+$/.test(x)))] : [];
+        state.corePlugins = plugins;
+        saveState(state);
+        return sendJson(res, 200, { ok: true, logs: [`Saved Core plugins (${plugins.length}).`], bootstrap: await getCachedBootstrap(state) });
+      }
       if (p === '/api/plugins/toggle') {
-        const tr = await togglePlugins({ ...body, customBundles: state.customBundles });
+        if (body.resetCore && (!state.corePlugins || !state.corePlugins.length)) {
+          return sendJson(res, 400, { ok: false, error: 'Set your Core plugins first (click Edit Core).' });
+        }
+        const tr = await togglePlugins({ ...body, customBundles: state.customBundles, corePlugins: state.corePlugins });
         return sendJson(res, tr.ok ? 200 : 400, {
           ...tr,
           logs: [tr.message || tr.error],
@@ -440,7 +458,8 @@ const server = http.createServer(async (req, res) => {
       }
       if (p === '/api/settings') {
         if (typeof body.chatId === 'string') state.chatId = body.chatId.trim();
-        if (typeof body.guidePath === 'string' && body.guidePath.trim()) state.guidePath = body.guidePath.trim();
+        if (typeof body.guidePath === 'string') state.guidePath = body.guidePath.trim();
+        if (typeof body.autoResetCore === 'boolean') state.autoResetCore = body.autoResetCore;
         saveState(state);
         const logs = ['Saved settings.'];
         let refreshSchedule = false;

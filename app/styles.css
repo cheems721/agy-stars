@@ -410,6 +410,20 @@ tbody tr.is-selected { background: color-mix(in srgb, var(--accent) 11%, transpa
 .plugin-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 0.84rem; }
 .mini-pre { margin: 0; padding: 10px; border-radius: 8px; background: var(--surface-2); font-size: 0.78rem; max-height: 190px; overflow: auto; white-space: pre-wrap; }
 .empty { text-align: center; padding: 32px; color: var(--muted); }
+.welcome-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 36px 24px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+}
+.welcome-card h3 { margin: 0; font-size: 1.15rem; }
+.welcome-card p { max-width: 480px; margin: 0; }
 
 .log-drawer {
   position: fixed;

@@ -6,10 +6,10 @@ $script:AgyStarsStatePath  = Join-Path $script:AgyStarsConfigDir 'star-sync-stat
 $script:AgyStarsSkillsJson = Join-Path $script:AgyStarsConfigDir 'skills.json'
 $script:AgyStarsPs7Profile = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'PowerShell\Microsoft.PowerShell_profile.ps1'
 $script:AgyStarsTaskName   = 'Antigravity-Star-Sync'
-$script:AgyStarsDefaultUser  = 'cheems721'
-$script:AgyStarsDefaultGuide = Join-Path $env:USERPROFILE '.gemini\antigravity\scratch\antigravity-orchestration-guide'
-$script:AgyStarsCorePlugins  = @('agy-fast', 'context7', 'gdocs', 'gdrive', 'browse', 'impeccable')
-$script:AgyStarsKeepExcludes = @('design-taste-frontend', 'remotion-best-practices', 'video-use')
+$script:AgyStarsDefaultUser  = ''
+$script:AgyStarsDefaultGuide = ''
+$script:AgyStarsCorePlugins  = @()
+$script:AgyStarsKeepExcludes = @()
 $script:AgyStarsRepoRegex    = '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'
 $script:AgyStarsPromptPrefix = 'Use agy-fast (batch_search, apply_edits, run_checks) FIRST for all reads, edits, and checks.'
 $script:AgyStarsManagedLists = [ordered]@{
@@ -79,53 +79,18 @@ function New-AgyStarsEntry {
 }
 
 function New-AgyStarsDefaultState {
-  $repos = [ordered]@{}
-  $plugins = @(
-    @('obra/superpowers','superpowers','superpowers'),
-    @('mattpocock/skills','mattpocock-skills','mattpocock'),
-    @('affaan-m/ECC','ecc','ecc'),
-    @('addyosmani/agent-skills','agent-skills','review'),
-    @('blader/humanizer','humanizer','growth'),
-    @('coreyhaines31/marketingskills','marketing-skills','growth'),
-    @('nextlevelbuilder/ui-ux-pro-max-skill','ui-ux-pro-max','ui-alt'),
-    @('DietrichGebert/ponytail','ponytail','superpowers'),
-    @('pbakaus/impeccable','impeccable','core'),
-    @('Graphify-Labs/graphify','graphify','review'),
-    @('nexu-io/open-design','open-design','ui-alt'),
-    @('career-ops-hq/career-ops','career-ops','career'),
-    @('heygen-com/hyperframes','hyperframes','media'),
-    @('thedotmack/claude-mem','claude-mem','mem'),
-    @('mvanhorn/last30days-skill','last30days-skill','growth'),
-    @('Jakeschincariol/instagram-agent-skill','instagram-agent','growth'),
-    @('heydamir/unslop','unslop','web-ui'),
-    @('HKUDS/CLI-Anything','cli-anything','cli-gen')
-  )
-  foreach ($p in $plugins) {
-    $repos[$p[0]] = New-AgyStarsEntry -Decision 'approved' -AutoSync $true -InstallMethod 'agy-plugin' -PluginId $p[1] -Bundle $p[2] -Seeded $true -Repo $p[0]
-  }
-  $specials = @(
-    @('INK-Q/agy-fast','agy-fast','agy-fast',$null,'core'),
-    @('tt-a1i/archify','skills-archify',$null,'archify','standalone'),
-    @('Leonxlnx/taste-skill','skills-all',$null,'design-taste-frontend','standalone'),
-    @('remotion-dev/remotion','skills-single',$null,'remotion-best-practices','standalone'),
-    @('Panniantong/Agent-Reach','pip-agent-reach',$null,'agent-reach','standalone'),
-    @('browser-use/video-use','raw-video-use',$null,'video-use','standalone')
-  )
-  foreach ($s in $specials) {
-    $repos[$s[0]] = New-AgyStarsEntry -Decision 'approved' -AutoSync $true -InstallMethod $s[1] -PluginId $s[2] -SkillName $s[3] -Bundle $s[4] -Seeded $true -Repo $s[0]
-  }
-  $refs = @('THU-MAIC/OpenMAIC','magnitudedev/magnitude','HKUDS/Vibe-Trading','tashfeenahmed/freellmapi','cheaper-inference/OmniRoute')
-  foreach ($r in $refs) {
-    $repos[$r] = New-AgyStarsEntry -Decision 'reference' -AutoSync $false -InstallMethod 'reference' -Bundle 'reference' -Seeded $true -Repo $r
-  }
   return [ordered]@{
-    version     = 1
-    githubUser  = $script:AgyStarsDefaultUser
-    chatId      = ''
-    guidePath   = $script:AgyStarsDefaultGuide
-    lastScanUtc = $null
-    lastSyncUtc = $null
-    repos       = $repos
+    version       = 2
+    githubUser    = ''
+    chatId        = ''
+    guidePath     = ''
+    lastScanUtc   = $null
+    lastSyncUtc   = $null
+    corePlugins   = @()
+    autoResetCore = $false
+    keepExcludes  = @()
+    customBundles = [ordered]@{}
+    repos         = [ordered]@{}
   }
 }
 
@@ -182,11 +147,14 @@ function Read-AgyStarsState {
   }
   return [ordered]@{
     version       = if ($raw.version) { [int]$raw.version } else { 2 }
-    githubUser    = if ($raw.githubUser) { [string]$raw.githubUser } else { $script:AgyStarsDefaultUser }
+    githubUser    = if ($raw.githubUser) { [string]$raw.githubUser } else { '' }
     chatId        = if ($raw.chatId) { [string]$raw.chatId } else { '' }
-    guidePath     = if ($raw.guidePath) { [string]$raw.guidePath } else { $script:AgyStarsDefaultGuide }
+    guidePath     = if ($raw.guidePath) { [string]$raw.guidePath } else { '' }
     lastScanUtc   = $raw.lastScanUtc
     lastSyncUtc   = $raw.lastSyncUtc
+    corePlugins   = if ($raw.PSObject.Properties['corePlugins'] -and $null -ne $raw.corePlugins) { @($raw.corePlugins | ForEach-Object { [string]$_ }) } else { @() }
+    autoResetCore = if ($raw.PSObject.Properties['autoResetCore']) { [bool]$raw.autoResetCore } else { $false }
+    keepExcludes  = if ($raw.PSObject.Properties['keepExcludes'] -and $null -ne $raw.keepExcludes) { @($raw.keepExcludes | ForEach-Object { [string]$_ }) } else { @() }
     customBundles = $customBundles
     repos         = $repos
   }
@@ -246,6 +214,9 @@ function Get-AgyStarsMethodFromMarkers {
 }
 
 function Ensure-AgyStarsSkillsJson {
+  param($State)
+  $reqList = if ($State -and $State.keepExcludes) { @($State.keepExcludes) } else { @($script:AgyStarsKeepExcludes) }
+  if ($reqList.Count -eq 0) { return }
   $exclude = New-Object System.Collections.Generic.List[string]
   $obj = $null
   if (Test-Path $script:AgyStarsSkillsJson) {
@@ -257,7 +228,7 @@ function Ensure-AgyStarsSkillsJson {
       if ($s -and $s -ne 'reverse-engineer-anything' -and -not $exclude.Contains($s)) { $exclude.Add($s) }
     }
   }
-  foreach ($req in $script:AgyStarsKeepExcludes) {
+  foreach ($req in $reqList) {
     if (-not $exclude.Contains($req)) { $exclude.Add($req) }
   }
   $out = [ordered]@{}
@@ -271,6 +242,10 @@ function Ensure-AgyStarsSkillsJson {
 }
 
 function Reset-AgyStarsCore {
+  param($State)
+  if (-not $State -or -not $State.autoResetCore) { return }
+  $coreList = if ($State.corePlugins) { @($State.corePlugins) } else { @($script:AgyStarsCorePlugins) }
+  if ($coreList.Count -eq 0) { return }
   if (-not (Get-Command agy-bundle -ErrorAction SilentlyContinue) -and (Test-Path $script:AgyStarsPs7Profile)) {
     try { . $script:AgyStarsPs7Profile } catch { }
   }
@@ -282,14 +257,14 @@ function Reset-AgyStarsCore {
     if ($line -match '^-\s+(\S+)\s+\(enabled') { $Matches[1] }
   })
   foreach ($p in $enabled) {
-    if ($script:AgyStarsCorePlugins -notcontains $p) { & agy plugin disable $p | Out-Null }
+    if ($coreList -notcontains $p) { & agy plugin disable $p | Out-Null }
   }
-  foreach ($p in $script:AgyStarsCorePlugins) {
+  foreach ($p in $coreList) {
     if ($enabled -notcontains $p) { & agy plugin enable $p | Out-Null }
   }
   $reaActive = & agy mcp list 2>$null | Where-Object { $_ -match '(^|\s)rea(\s|:|$)' -and $_ -notmatch 'disabled' }
   if ($reaActive) { & agy mcp disable rea | Out-Null }
-  Write-Host "Reset to core: $($script:AgyStarsCorePlugins -join ', ')" -ForegroundColor Green
+  Write-Host "Reset to core: $($coreList -join ', ')" -ForegroundColor Green
 }
 
 function Invoke-AgyStarsInstall {
@@ -806,7 +781,7 @@ function agy-stars {
       Write-Host "agy-stars commands:" -ForegroundColor Cyan
       Write-Host "  ui | app                 Launch the interactive web dashboard in your browser"
       Write-Host "  inbox [-CliPicker] [-Yes] Scan stars, group GitHub lists, pick & install right away"
-      Write-Host "  scan [-DryRun]           Fetch cheems721 stars, check Antigravity, group GitHub lists"
+      Write-Host "  scan [-DryRun]           Fetch your GitHub stars, check Antigravity, group GitHub lists"
       Write-Host "  pick [-CliPicker] [-Yes] [-IncludeSkipped] Pick pending skills, install immediately, update lists"
       Write-Host "  reopen [-NoGitHubLists]  Move skipped skills/plugins back to pending inbox"
       Write-Host "  lists [-DryRun]          Sync starred repos into GitHub Star Lists"
@@ -895,7 +870,7 @@ function agy-stars {
       $cursor = $null
       $page = 0
       $fetched = 0
-      $qScan = 'query($after: String) { viewer { starredRepositories(first: 50, after: $after) { totalCount pageInfo { hasNextPage endCursor } nodes { id nameWithOwner description pushedAt url object(expression: "HEAD:") { ... on Tree { entries { name } } } } } } }'
+      $qScan = 'query($after: String) { viewer { login starredRepositories(first: 50, after: $after) { totalCount pageInfo { hasNextPage endCursor } nodes { id nameWithOwner description pushedAt url object(expression: "HEAD:") { ... on Tree { entries { name } } } } } } }'
       while ($page -lt 20) {
         $vars = @{}
         if ($cursor) { $vars['after'] = $cursor }
@@ -904,6 +879,7 @@ function agy-stars {
           Write-Warning "GraphQL scan failed: $($sr.Error)"
           return
         }
+        if ($sr.Data.viewer.login) { $state.githubUser = [string]$sr.Data.viewer.login }
         $conn = $sr.Data.viewer.starredRepositories
         $nodes = @($conn.nodes)
         if ($nodes.Count -eq 0) { break }
@@ -1074,8 +1050,8 @@ function agy-stars {
             }
           }
           if ($installedNow.Count -gt 0) {
-            Reset-AgyStarsCore
-            Ensure-AgyStarsSkillsJson
+            Reset-AgyStarsCore -State $state
+            Ensure-AgyStarsSkillsJson -State $state
             $postIdx = Get-AgyInstalledIndex
             foreach ($ik in $installedNow) {
               $state.repos[$ik].installedInAgy = Resolve-AgyInstalledStatus -Repo $ik -Entry $state.repos[$ik] -Index $postIdx
@@ -1153,11 +1129,15 @@ function agy-stars {
         }
       }
       if ($DryRun) {
-        Write-Host "[DRY-RUN] Would run agy-bundle reset to core ($($script:AgyStarsCorePlugins -join ', '))" -ForegroundColor DarkGray
-        Write-Host "[DRY-RUN] Would preserve skills.json excludes: $($script:AgyStarsKeepExcludes -join ', ') (never excluding reverse-engineer-anything)" -ForegroundColor DarkGray
+        if ($state.autoResetCore -and $state.corePlugins.Count -gt 0) {
+          Write-Host "[DRY-RUN] Would reset to core ($($state.corePlugins -join ', '))" -ForegroundColor DarkGray
+        }
+        if ($state.keepExcludes.Count -gt 0) {
+          Write-Host "[DRY-RUN] Would preserve skills.json excludes: $($state.keepExcludes -join ', ') (never excluding reverse-engineer-anything)" -ForegroundColor DarkGray
+        }
       } else {
-        Reset-AgyStarsCore
-        Ensure-AgyStarsSkillsJson
+        Reset-AgyStarsCore -State $state
+        Ensure-AgyStarsSkillsJson -State $state
         $state.lastSyncUtc = [DateTime]::UtcNow.ToString('o')
         Save-AgyStarsState $state
       }

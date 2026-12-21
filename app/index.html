@@ -34,6 +34,7 @@
   <div id="scopeBanner" class="banner warn" hidden>
     <span><strong>GitHub Star Lists need one-time permission:</strong> run <code>gh auth refresh -s user</code> in your terminal, then click <strong>Scan Stars</strong>.</span>
   </div>
+  <div id="envBanner" class="banner warn" hidden></div>
 
   <main>
     <section id="tab-stars" class="panel">
@@ -107,6 +108,11 @@
               <tbody id="starsBody"></tbody>
             </table>
           </div>
+          <div id="welcomeState" class="welcome-card" hidden>
+            <h3>Welcome to AgyStars</h3>
+            <p class="muted">Click <strong>Scan My GitHub Stars</strong> to load your stars, real GitHub Star Lists, star counts, and see which repos are AI skills or plugins for Antigravity.</p>
+            <button type="button" class="btn primary" id="btnWelcomeScan">Scan My GitHub Stars</button>
+          </div>
           <p id="emptyState" class="empty" hidden>No matching repositories in this view.</p>
         </div>
       </div>
@@ -119,6 +125,7 @@
           <p class="muted">Keep only <strong>Core</strong> enabled globally and toggle bundles when you need them.</p>
         </div>
         <div class="row-gap">
+          <button type="button" class="btn" id="btnEditCore">Edit Core</button>
           <button type="button" class="btn" id="btnNewBundle">+ New Bundle</button>
           <button type="button" class="btn primary" id="btnResetCore">Reset to Core</button>
         </div>
@@ -156,7 +163,7 @@
           <p class="muted">Local folder referenced in sync summaries.</p>
           <label class="field">
             <span>Guide Path</span>
-            <input type="text" id="settingGuidePath" />
+            <input type="text" id="settingGuidePath" placeholder="Optional local docs folder path" />
           </label>
         </div>
 
@@ -176,6 +183,10 @@
         <div class="card">
           <h3>Actions &amp; App</h3>
           <p class="muted">Last scan: <span id="lastScanLabel">—</span><br />Last sync: <span id="lastSyncLabel">—</span></p>
+          <label class="inline-check">
+            <input type="checkbox" id="settingAutoResetCore" />
+            <span>Auto-reset to Core plugins after install/update</span>
+          </label>
           <div class="row-gap">
             <button type="button" class="btn primary" id="btnSaveSettings">Save Settings</button>
             <button type="button" class="btn" id="btnRefreshAll">Refresh Data</button>
