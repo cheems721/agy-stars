@@ -23,6 +23,7 @@ $script:AgyStarsKnownPluginMap = @{
   'ink-q/agy-fast'                 = 'agy-fast'
   'hkuds/cli-anything'             = 'cli-anything'
   'upstash/context7'               = 'context7'
+  'obsidianmd/obsidian-skills'     = 'obsidian'
 }
 $script:AgyStarsKnownSkillMap = @{
   'morluto/rea'         = 'reverse-engineer-anything'

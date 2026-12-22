@@ -45,6 +45,7 @@ export const BUNDLES = {
   'web-cloud': ['cloudflare', 'vercel-plugin', 'netlify', 'firebase', 'supabase', 'railway'],
   'ops': ['dynatrace', 'linear', 'stripe', 'zapier', 'atlassian-twg-cli'],
   'cli-gen': ['cli-anything'],
+  'notes': ['obsidian'],
   'caveman': ['caveman'],
   'gstack': ['gstack'],
   'ecc': ['ecc'],
@@ -55,6 +56,7 @@ const KNOWN_PLUGINS = {
   'ink-q/agy-fast': 'agy-fast',
   'hkuds/cli-anything': 'cli-anything',
   'upstash/context7': 'context7',
+  'obsidianmd/obsidian-skills': 'obsidian',
 };
 const KNOWN_SKILLS = {
   'morluto/rea': 'reverse-engineer-anything',
